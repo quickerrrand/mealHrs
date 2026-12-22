@@ -13,3 +13,4 @@
 .github
 mockup
 docs
+**/dist

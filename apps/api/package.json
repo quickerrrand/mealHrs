@@ -5,8 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/main.ts",
-    "build": "tsc --noEmit",
-    "lint": "tsc --noEmit",
+    "worker": "tsx src/worker.ts",
+    "migrate": "tsx src/migrate-cli.ts",
+    "build": "node build.mjs",
+    "start": "node dist/main.js",
+    "start:worker": "node dist/worker.js",
+    "start:migrate": "node dist/migrate-cli.js",
+    "lint": "eslint . --max-warnings=0 && tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests",
     "seed": "tsx src/db/seed.ts"
@@ -18,6 +23,7 @@
     "@fastify/rate-limit": "^10.3.0",
     "@mealhrs/contracts": "workspace:*",
     "@mealhrs/domain": "workspace:*",
+    "@sentry/node": "^11.29.0",
     "dotenv": "^16.4.7",
     "drizzle-orm": "^0.39.3",
     "fastify": "^5.12.8",
@@ -28,6 +34,7 @@
     "@types/node": "^24.0.0",
     "@types/pg": "^8.11.11",
     "drizzle-kit": "^0.30.4",
+    "esbuild": "^0.28.2",
     "tsx": "^4.19.3",
     "typescript": "^5.9.0",
     "vitest": "^4.0.0"

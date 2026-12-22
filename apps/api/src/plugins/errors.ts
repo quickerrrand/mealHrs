@@ -1,6 +1,7 @@
 import type { FastifyError, FastifyInstance, FastifyReply } from "fastify";
 import type { z } from "zod";
 import { apiErrorStatus, type ApiErrorCode, type Issue } from "@mealhrs/contracts";
+import { reportError } from "../observability";
 
 /** Sends the contract error shape `{ error: { code, message, issues? } }` with the mapped status. */
 export function sendError(reply: FastifyReply, code: ApiErrorCode, message: string, issues?: Issue[]) {
@@ -33,7 +34,7 @@ export function registerErrorHandlers(app: FastifyInstance) {
       return reply.code(status).send({ error: { code: "validation_failed", message: error.message } });
     }
     req.log.error({ err: error }, "unhandled error");
-    // shortcut: Sentry is not wired yet; when SENTRY_DSN is set, report `error` here (Phase 4).
+    reportError(error, { route: req.routeOptions.url ?? "unknown", method: req.method, reqId: req.id });
     return sendError(reply, "internal", "Something went wrong. Try again.");
   });
 

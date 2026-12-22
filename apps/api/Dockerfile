@@ -11,6 +11,7 @@ COPY tsconfig.base.json ./
 COPY packages/domain packages/domain
 COPY packages/contracts packages/contracts
 COPY apps/api apps/api
+RUN pnpm --filter @mealhrs/api build
 
 FROM node:22-slim
 ENV NODE_ENV=production PORT=4000 HOST=0.0.0.0
@@ -19,5 +20,6 @@ COPY --from=build --chown=node:node /app /app
 USER node
 WORKDIR /app/apps/api
 EXPOSE 4000
-# shortcut: runs TypeScript through tsx (a devDependency) because the api has no emit build; add a tsc/esbuild emit step and run plain node when apps/api/package.json gets one.
-CMD ["node_modules/.bin/tsx", "src/main.ts"]
+# Same image runs the worker (`node dist/worker.js`) and the release-step migrator (`node dist/migrate-cli.js`).
+# shortcut: the runtime stage still carries devDependencies and sources; prune with `pnpm deploy --prod` if image size matters.
+CMD ["node", "dist/main.js"]
