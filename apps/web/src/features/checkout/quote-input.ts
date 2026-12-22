@@ -34,10 +34,17 @@ export const checkoutFingerprint = (input: QuoteInput, delivery: Readonly<{ addr
 export const koboToMoney = (kobo: number): Money => ngn(kobo / 100);
 
 /**
+ * The payment simulator UI is off in production builds unless a staging/e2e server opts in with
+ * PAYMENT_SIMULATOR_UI=1 (server-only, read at runtime). The API refuses simulator payments in production anyway.
+ */
+export const paymentSimulatorEnabled = (): boolean =>
+  process.env.NODE_ENV !== "production" || process.env.PAYMENT_SIMULATOR_UI === "1";
+
+/**
  * Where the browser may be sent after checkout (H-6): Paystack's hosted checkout over https, or our own
  * payment-result page for the non-production simulator. Anything else is refused.
  */
-export function paymentRedirectFor(payment: CheckoutResponse["payment"], production = process.env.NODE_ENV === "production"): string | null {
+export function paymentRedirectFor(payment: CheckoutResponse["payment"], production = !paymentSimulatorEnabled()): string | null {
   if (payment.provider === "simulator") {
     return production ? null : `/checkout/payment-result?reference=${encodeURIComponent(payment.reference)}&simulated=1`;
   }

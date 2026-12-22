@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { paymentSimulatorEnabled } from "@/features/checkout/quote-input";
 import { PaymentResultView } from "@/features/payments/payment-result-view";
 import { requireRole } from "@/lib/session";
 
@@ -12,7 +13,7 @@ export default async function PaymentResultPage({
   return (
     <PaymentResultView
       reference={reference || trxref || undefined}
-      simulatorControls={simulated === "1" && process.env.NODE_ENV !== "production"}
+      simulatorControls={simulated === "1" && paymentSimulatorEnabled()}
     />
   );
 }

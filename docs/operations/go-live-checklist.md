@@ -73,7 +73,7 @@ Sizes: S ≈ under a day, M ≈ 2–5 days, L ≈ more than a week.
 
 | ID | Item | Why | Size | Status |
 | --- | --- | --- | --- | --- |
-| Q-1 | Browser end-to-end money flow against a production build + API (sign-in → order → payment → vendor fulfilment → completion → admin refund) | Only mock-mode flows are covered | M | Open: eng |
+| Q-1 | Browser end-to-end money flow against a production build + API (sign-in → order → payment → vendor fulfilment → completion → admin refund) | Only mock-mode flows are covered | M | Done locally and in CI job `e2e-fullstack`: `apps/web/e2e/fullstack/money-flow.spec.ts` (`pnpm --filter @mealhrs/web e2e:fullstack`). Still to run on staging. |
 | Q-2 | Load test of checkout, Meal Drop reservation and webhooks on real Postgres | Concurrency bugs only show under load | M | Built: sign-off run recorded in `load-test.md` (local, single instance); repeat on staging |
 | Q-3 | External security review / pen test of auth, payments, admin | Money and PII | M | Open: owner |
 | Q-4 | Accessibility pass with a screen reader on the main flows | Quality bar | S | Open: eng |

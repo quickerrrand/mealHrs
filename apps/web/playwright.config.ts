@@ -2,6 +2,8 @@ import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./e2e",
+  // e2e/fullstack needs the real API and a seeded Postgres: playwright.fullstack.config.ts.
+  testIgnore: "fullstack/**",
   fullyParallel: false,
   retries: 0,
   reporter: "list",

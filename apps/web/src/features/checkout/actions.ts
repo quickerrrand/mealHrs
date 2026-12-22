@@ -4,7 +4,7 @@ import { checkoutInputSchema, quoteInputSchema, type Issue, type PaymentStatusRe
 import { redirect } from "next/navigation";
 import { repositories } from "@/lib/repositories";
 import { requireRole } from "@/lib/session";
-import { paymentRedirectFor } from "./quote-input";
+import { paymentRedirectFor, paymentSimulatorEnabled } from "./quote-input";
 
 export type QuoteActionResult = Readonly<{ ok: true; quote: Quote }> | Readonly<{ ok: false; message: string }>;
 export type CheckoutActionResult = Readonly<{ ok: false; message: string; issues: readonly Issue[] }>;
@@ -46,7 +46,7 @@ export async function getPaymentStatusAction(reference: string): Promise<Payment
 
 /** Non-production simulator only; the API refuses it in production as well. */
 export async function completeSimulatedPaymentAction(reference: string, outcome: "success" | "failed"): Promise<boolean> {
-  if (process.env.NODE_ENV === "production") return false;
+  if (!paymentSimulatorEnabled()) return false;
   await requireRole("customer", "vendor", "admin");
   const result = await repositories.commerce.completeSimulatedPayment(reference, { outcome });
   return result.ok;

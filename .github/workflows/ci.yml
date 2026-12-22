@@ -89,3 +89,78 @@ jobs:
             apps/web/playwright-report
             apps/web/test-results
           retention-days: 7
+
+  # Q-1: the money flow (OTP sign-in → order → simulated payment → vendor fulfilment → admin refund) through a
+  # production web build against the built API on real Postgres. Test-only values; nothing here is a secret.
+  e2e-fullstack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # API (NODE_ENV=development set per step): simulated payments, OTP codes returned in responses. Never use these in production.
+      DATABASE_URL: postgres://postgres@localhost:5432/postgres
+      PORT: "4000"
+      HOST: 127.0.0.1
+      WEB_ORIGIN: http://127.0.0.1:3100
+      CORS_ORIGINS: http://127.0.0.1:3100
+      PAYMENTS_MODE: simulator
+      SMS_PROVIDER: none
+      AUTH_DEV_CODES: "1"
+      ALLOW_DESTRUCTIVE_SEED: "1"
+      FEATURE_PAYOUTS: "false"
+      FEATURE_RESTRICTED_GOODS: "false"
+      # Web
+      NEXT_PUBLIC_USE_HTTP_API: "true"
+      API_URL: http://127.0.0.1:4000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @mealhrs/web exec playwright install --with-deps chromium
+
+      - run: pnpm --filter @mealhrs/api build
+      - name: Seed database (runs migrations)
+        run: pnpm --filter @mealhrs/api seed
+        env:
+          NODE_ENV: development
+      - name: Start API (built)
+        working-directory: apps/api
+        run: |
+          NODE_ENV=development node dist/main.js > ../../api.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:4000/v1/health/ready && exit 0; sleep 1; done
+          cat ../../api.log; exit 1
+
+      - run: pnpm --filter @mealhrs/web build
+      - name: Start web (production build, simulator payment UI opted in)
+        run: |
+          NODE_ENV=production PAYMENT_SIMULATOR_UI=1 pnpm --filter @mealhrs/web start --port 3100 > web.log 2>&1 &
+          for i in $(seq 1 60); do curl -s -o /dev/null http://127.0.0.1:3100/ && exit 0; sleep 1; done
+          cat web.log; exit 1
+
+      - run: pnpm --filter @mealhrs/web e2e:fullstack
+
+      - if: failure()
+        run: cat api.log web.log || true
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-fullstack
+          path: |
+            apps/web/playwright-report
+            apps/web/test-results
+          retention-days: 7

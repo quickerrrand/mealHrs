@@ -18,7 +18,7 @@ Health: `GET /v1/health/live` (process up) and `GET /v1/health/ready` (database 
 1. CI is green on the commit.
 2. GitHub → Actions → **Deploy** → choose `staging` or `production` (`.github/workflows/deploy.yml`).
 3. The workflow builds and pushes `ghcr.io/<repo>-api:<sha>` and `-web:<sha>`, runs `node dist/migrate-cli.js` from the new API image against the environment's database, then calls the environment's `DEPLOY_HOOK_URL` and polls `API_BASE_URL/v1/health/ready`.
-4. Watch Sentry and logs for 15 minutes. Place a test order on staging (simulator or Paystack test keys).
+4. Watch Sentry and logs for 15 minutes. Place a test order on staging (simulator or Paystack test keys; the simulator's buttons on a production web build need `PAYMENT_SIMULATOR_UI=1` on the web server).
 
 Environment secrets (GitHub environment, then the host): `DATABASE_URL`, `DATA_ENCRYPTION_KEY`, `PAYSTACK_SECRET_KEY`, `TERMII_API_KEY`, `SENTRY_DSN`, `DEPLOY_HOOK_URL`. Variables: `CORS_ORIGINS`, `DATABASE_SSL`, `API_BASE_URL`. See `apps/api/src/env.ts` for the full list and production rules; the API refuses to boot on an invalid production config.
 

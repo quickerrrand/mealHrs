@@ -1,7 +1,7 @@
 import { asAreaId, asDishId, asMealDropId, asOfferId, asVendorId, ngn } from "@mealhrs/domain";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StoredCart } from "@/features/cart/cart-store";
-import { buildQuoteInput, checkoutFingerprint, paymentRedirectFor } from "./quote-input";
+import { buildQuoteInput, checkoutFingerprint, paymentRedirectFor, paymentSimulatorEnabled } from "./quote-input";
 
 const cart: StoredCart = {
   vendorId: asVendorId("vendor-amaka"),
@@ -53,5 +53,19 @@ describe("paymentRedirectFor", () => {
     const simulator = { provider: "simulator" as const, authorizationUrl: "https://evil.example/x", reference: "MH 1" };
     expect(paymentRedirectFor(simulator, false)).toBe("/checkout/payment-result?reference=MH%201&simulated=1");
     expect(paymentRedirectFor(simulator, true)).toBeNull();
+  });
+});
+
+describe("paymentSimulatorEnabled", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  it("is off in production unless a staging/e2e server opts in", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("PAYMENT_SIMULATOR_UI", "");
+    expect(paymentSimulatorEnabled()).toBe(false);
+    vi.stubEnv("PAYMENT_SIMULATOR_UI", "1");
+    expect(paymentSimulatorEnabled()).toBe(true);
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("PAYMENT_SIMULATOR_UI", "");
+    expect(paymentSimulatorEnabled()).toBe(true);
   });
 });
