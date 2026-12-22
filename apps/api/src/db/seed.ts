@@ -10,6 +10,7 @@ import {
   ordersTable,
   coverageHubsTable,
   auditLogsTable,
+  sessionsTable,
 } from "./index";
 
 export async function seedDatabase() {
@@ -20,14 +21,15 @@ export async function seedDatabase() {
   await runMigrations();
 
   // 2. Safe teardown for idempotency (executed in child-to-parent order)
+  await db.delete(sessionsTable);
   await db.delete(auditLogsTable);
   await db.delete(coverageHubsTable);
   await db.delete(ordersTable);
   await db.delete(mealDropsTable);
   await db.delete(dishesTable);
   await db.delete(vendorDeliveryZonesTable);
+  await db.delete(usersTable); // users.vendor_id references vendors
   await db.delete(vendorsTable);
-  await db.delete(usersTable);
 
   // 3. Seed Users (Customers, Vendors, Admins)
   await db.insert(usersTable).values([
@@ -206,6 +208,17 @@ export async function seedDatabase() {
       kitchenAddress: "14 Secretariat Road, Bodija, Ibadan",
     },
   ]);
+
+  // 4b. Vendor owner account (needs the vendor row for users.vendor_id)
+  await db.insert(usersTable).values({
+    id: "vendor-owner-amaka",
+    name: "Amaka Eze",
+    email: "amaka@amakaskitchen.ng",
+    phone: "+2348095550101",
+    role: "vendor",
+    status: "active",
+    vendorId: "vendor-amaka",
+  });
 
   // 5. Seed Vendor Delivery Zones
   await db.insert(vendorDeliveryZonesTable).values([

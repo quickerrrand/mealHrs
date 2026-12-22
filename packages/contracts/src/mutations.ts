@@ -1,6 +1,8 @@
-import type { AddressId, CartItem, Order, OrderId, VendorId } from "@mealhrs/domain";
+import type { AddressId, CartItem, Order, VendorId } from "@mealhrs/domain";
 
-export type CheckoutInput = Readonly<{
+// shortcut: pre-auth checkout shapes kept only so the existing repository/mock/web callers compile;
+// the web customer agent moves CommerceRepository.checkout to CheckoutInput/CheckoutResponse in ./api, then delete these.
+export type LegacyCheckoutInput = Readonly<{
   vendorId: VendorId;
   vendorName?: string;
   fulfillmentMode: "delivery" | "pickup";
@@ -16,25 +18,11 @@ export type CheckoutInput = Readonly<{
   packagingFeeNgn?: number;
 }>;
 
-export type CheckoutResponse = Readonly<{
+export type LegacyCheckoutResponse = Readonly<{
   success: boolean;
   order: Order;
   paystackAuthorizationUrl?: string;
   paystackReference?: string;
-}>;
-
-export type PaystackInitializeInput = Readonly<{
-  orderId: OrderId;
-  email: string;
-  amountNgn: number;
-  callbackUrl?: string;
-  metadata?: Record<string, unknown>;
-}>;
-
-export type PaystackInitializeResponse = Readonly<{
-  authorizationUrl: string;
-  accessCode: string;
-  reference: string;
 }>;
 
 export type PaystackWebhookPayload = Readonly<{
@@ -53,17 +41,4 @@ export type PaystackWebhookPayload = Readonly<{
     };
     metadata?: Record<string, unknown>;
   }>;
-}>;
-
-export type PlatformKillswitchInput = Readonly<{
-  enabled: boolean;
-  reason?: string;
-  adminId: string;
-}>;
-
-export type PlatformKillswitchStatus = Readonly<{
-  killswitchActive: boolean;
-  reason?: string;
-  updatedAt: string;
-  updatedBy: string;
 }>;

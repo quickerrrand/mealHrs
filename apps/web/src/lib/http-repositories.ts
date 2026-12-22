@@ -8,7 +8,7 @@ import type {
   VendorRepository,
   AdminRepository,
   Result,
-  CheckoutResponse,
+  LegacyCheckoutResponse,
 } from "@mealhrs/contracts";
 import { ok, fail } from "@mealhrs/contracts";
 
@@ -133,7 +133,7 @@ export function createHttpRepositories(baseUrl: string = process.env.API_URL || 
     },
 
     async checkout(input) {
-      return fetchApi<CheckoutResponse>(`/v1/orders/checkout`, {
+      return fetchApi<LegacyCheckoutResponse>(`/v1/orders/checkout`, {
         method: "POST",
         body: JSON.stringify(input),
       });

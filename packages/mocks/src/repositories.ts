@@ -1,4 +1,4 @@
-import { fail, ok, type AppRepositories, type CheckoutInput, type CheckoutResponse } from "@mealhrs/contracts";
+import { fail, ok, type AppRepositories, type LegacyCheckoutInput } from "@mealhrs/contracts";
 import { asOrderId, ngn, type AreaId, type DishId, type MealDropId, type OfferId, type Order, type OrderId, type VendorId } from "@mealhrs/domain";
 import { addresses, areas, cart, dishes, mealDrops, offers, orders, posts, profile, vendors } from "./data";
 import { vendorDashboard } from "./vendor-dashboard";
@@ -133,7 +133,7 @@ export const mockRepositories: AppRepositories = {
       const order = orders.find((candidate) => candidate.id === orderId);
       return order ? ok(order) : notFound("Order");
     },
-    async checkout(input: CheckoutInput) {
+    async checkout(input: LegacyCheckoutInput) {
       const orderId = asOrderId(`order-mh-${Math.floor(10000 + Math.random() * 90000)}`);
       const reference = `MH-${Math.floor(20000 + Math.random() * 80000)}`;
       const mockOrder: Order = {
