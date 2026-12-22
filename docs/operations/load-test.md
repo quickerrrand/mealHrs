@@ -37,3 +37,21 @@ Local PostgreSQL 16.16, API from `dist/` (single process), 60 customers × 1 por
 | checkout p50 / p95 | 587 / 733 ms | 292 / 367 ms |
 
 **Finding (money agent):** when two requests with the same idempotency key race, the one that loses the reservation returns `409 checkout_issues` ("This Meal Drop just sold out") instead of the order the other request created. A client retrying after a network timeout would be told "sold out" for an order that exists and can be paid. Expected per contract: same key + same user → the same order (200).
+
+The finding above is fixed: commit "replay same-key checkout…" adds a key re-check when the quote reports a just-sold-out drop, after the earlier re-check inside the transaction path. On real Postgres the concurrent same-key test (`routes/money.test.ts`) passed 6 of 6 runs after the fix; before it, it failed 4 of 5.
+
+### 2026-12-22: Q-2 sign-off run (lead)
+
+Local PostgreSQL 16 (freshly seeded), API from `dist/` (single process), `CUSTOMERS=60`, all code changes from the API agents merged.
+
+| Check | Run 1 (12 portions left) | Run 2 (same drop, now sold out) |
+| --- | --- | --- |
+| Orders placed / refused | 12 / 48 | 0 / 60 |
+| Same-key replays returning the existing order (200) | 12 of 12 | n/a |
+| Oversell | none (40/40 reserved) | none (40/40) |
+| 5xx responses | 0 | 0 |
+| Exactly-once violations (paid event, ledger txn, balance, outbox) | 0 | 0 |
+| checkout p50 / p95 / max | 305 / 360 / 365 ms | not recorded |
+| Script verdict | PASS | PASS |
+
+Limits: a single API process on one machine, with no network latency and no Paystack (simulator). This is a correctness-under-concurrency test, not a capacity test. Repeat it on staging with managed Postgres and several API instances (needs OPS-3 Redis rate limits).
