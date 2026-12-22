@@ -120,7 +120,7 @@ export function VendorEarningsView({
     <PageHead
       eyebrow="Financial preview"
       title="Earnings & payouts"
-      description={`${period === "week" ? earnings.periodLabel : "This month (scaled preview)"}. Review real-time sales, automated settlements, commission transparency, and transaction statements. These figures are illustrative and no payout transfer is connected.`}
+      description={`${period === "week" ? earnings.periodLabel : "This month (scaled preview)"}. Review sales, fees and transaction statements. These figures are illustrative and no payout transfer is connected: payouts are not available yet.`}
       action={
         <div className="cluster">
           <select
@@ -145,7 +145,7 @@ export function VendorEarningsView({
             onClick={() => setPayoutOpen(true)}
           >
             <Wallet aria-hidden="true" size={15} />
-            Payout schedule
+            Payouts
           </Button>
           <Button
             size="sm"
@@ -172,14 +172,14 @@ export function VendorEarningsView({
           detail={period === "week" ? earnings.periodLabel : "Last 30 days (preview)"}
         />
         <Metric
-          label="Settled / collected"
+          label="Collected (preview)"
           value={formatMoney(ngn(earnings.collectedAmount.amount * multiplier))}
-          detail="Transferred to your bank account"
+          detail="Illustrative figure; nothing has been transferred"
         />
         <Metric
-          label="Pending payout"
+          label="Owed to kitchen (preview)"
           value={formatMoney(ngn(earnings.pendingPayoutAmount.amount * multiplier))}
-          detail="Next settlement batch in progress"
+          detail="Payouts are not available yet"
         />
       </div>
 
@@ -189,7 +189,7 @@ export function VendorEarningsView({
           <div>
             <h2>How your payout balance is calculated</h2>
             <p className="vendor-muted" style={{ margin: 0 }}>
-              MealHrs charges a flat 15% platform fee on meals. Delivery fees are 100% passed through to you with zero platform deduction.
+              Illustrative breakdown. Fee rates are not final and no money has been deducted or paid out.
             </p>
           </div>
         </div>
@@ -200,11 +200,11 @@ export function VendorEarningsView({
             <strong>{formatMoney(ngn(earnings.grossSales.amount * multiplier))}</strong>
           </div>
           <div>
-            <span>Platform fees (15% standard food commission)</span>
+            <span>Platform fees (preview)</span>
             <strong>−{formatMoney(ngn(earnings.platformFees.amount * multiplier))}</strong>
           </div>
           <div>
-            <span>Payment processing charges (1.5% Paystack fee)</span>
+            <span>Payment processing charges (preview)</span>
             <strong>−{formatMoney(ngn(earnings.processingFees.amount * multiplier))}</strong>
           </div>
           <div>
@@ -229,16 +229,16 @@ export function VendorEarningsView({
           <div className="split" style={{ flexWrap: "wrap", gap: 14 }}>
             <div>
               <div className="cluster" style={{ gap: 8, alignItems: "center" }}>
-                <h2>Connected settlement account</h2>
+                <h2>Payout account</h2>
                 <Status tone={payoutAccount.verified ? "success" : "warning"}>
-                  {payoutAccount.verified ? "Verified payout bank" : "Verification required"}
+                  {payoutAccount.verified ? "Verified" : "Pending verification"}
                 </Status>
               </div>
               <p className="vendor-muted" style={{ margin: "4px 0" }}>
                 <strong>{payoutAccount.bankName}</strong> · {payoutAccount.accountNumberMasked} · {payoutAccount.accountName}
               </p>
               <p className="vendor-muted" style={{ fontSize: "0.68rem" }}>
-                Automated schedule: <strong>{payoutAccount.settlementSchedule}</strong>. Funds are disbursed directly to this Nigerian bank account.
+                Payouts are not available yet. MealHrs has switched payouts off until a settlement provider is approved.
               </p>
             </div>
             <div className="cluster" style={{ alignItems: "center" }}>
@@ -403,7 +403,7 @@ export function VendorEarningsView({
                     Settlement status
                   </span>
                   <Status tone={selectedTxn.status === "settled" ? "success" : "warning"}>
-                    {selectedTxn.status === "settled" ? "Settled to Bank" : "Pending Next Batch"}
+                    {selectedTxn.status === "settled" ? "Settled (preview)" : "Pending (preview)"}
                   </Status>
                 </div>
 
@@ -429,9 +429,7 @@ export function VendorEarningsView({
                 </div>
 
                 <Notice tone="info" style={{ marginTop: 12 }}>
-                  {selectedTxn.status === "settled"
-                    ? `Disbursed to ${payoutAccount?.bankName ?? "registered bank account"} on ${selectedTxn.dateLabel}.`
-                    : "Included in the next automated daily settlement batch at 9:00 AM."}
+                  Illustrative record. Payouts are not available yet, so nothing has been sent to your bank account.
                 </Notice>
               </div>
             </Dialog.Content>
@@ -449,7 +447,7 @@ export function VendorEarningsView({
                 <p className={styles.eyebrow}>Financial exports</p>
                 <Dialog.Title>Download statement</Dialog.Title>
                 <Dialog.Description>
-                  Export verified transaction history with fee breakdowns and settlement records.
+                  Export the preview transaction history with fee breakdowns.
                 </Dialog.Description>
               </div>
               <Dialog.Close asChild>
@@ -501,10 +499,10 @@ export function VendorEarningsView({
           <Dialog.Content className={styles.dialog} aria-modal="true">
             <div className={styles.dialogHead}>
               <div>
-                <p className={styles.eyebrow}>Settlement workflow</p>
-                <Dialog.Title>Automated payout schedule</Dialog.Title>
+                <p className={styles.eyebrow}>Payouts</p>
+                <Dialog.Title>Payouts are not available yet</Dialog.Title>
                 <Dialog.Description>
-                  How customer funds move from checkout to your bank account.
+                  MealHrs has switched payouts off until a settlement provider and legal review are complete.
                 </Dialog.Description>
               </div>
               <Dialog.Close asChild>
@@ -520,10 +518,6 @@ export function VendorEarningsView({
             <div className={styles.dialogBody}>
               <div style={{ display: "grid", gap: 12 }}>
                 <div className={styles.fact}>
-                  <span>Schedule cadence</span>
-                  <strong>{payoutAccount?.settlementSchedule ?? "Daily T+1 preview"}</strong>
-                </div>
-                <div className={styles.fact}>
                   <span>Destination bank</span>
                   <strong>
                     {payoutAccount
@@ -533,15 +527,15 @@ export function VendorEarningsView({
                 </div>
                 <div className={styles.fact}>
                   <span>Account holder</span>
-                  <strong>{payoutAccount?.accountName ?? "Not verified"}</strong>
+                  <strong>{payoutAccount?.accountName ?? "Not provided"}</strong>
                 </div>
 
                 <Notice tone="info">
-                  Per Nigerian banking standards, payments received on weekends and public holidays settle on the next official business banking day.
+                  No payout schedule is set. We will tell you before any payouts start.
                 </Notice>
 
                 <Button asChild block variant="secondary">
-                  <Link href="/vendor/verification">Update settlement bank account</Link>
+                  <Link href="/vendor/settings">Update payout bank account</Link>
                 </Button>
               </div>
             </div>

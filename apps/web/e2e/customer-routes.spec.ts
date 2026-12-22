@@ -105,18 +105,21 @@ test("dialogs restore focus and keep invalid address forms open", async ({ page 
   await expect(location).toBeFocused();
 });
 
-test("payment preview progresses without exposing internal states", async ({ page }) => {
+test("payment result never reports success without a known payment", async ({ page }) => {
   await page.goto("/checkout/payment-result");
-  await expect(page.getByRole("heading", { name: "Processing your payment preview" })).toBeVisible();
-  await expect(page.getByRole("tablist")).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Payment preview complete" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "View order confirmation" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "We couldn't find this payment" })).toBeVisible();
+  await page.goto("/checkout/payment-result?reference=not-a-real-reference");
+  await expect(page.getByRole("heading", { name: "We couldn't find this payment" })).toBeVisible();
+  await expect(page.getByText(/Payment confirmed/)).toHaveCount(0);
 });
 
-test("payment preview retains a recoverable demo failure state", async ({ page }) => {
-  await page.goto("/checkout/payment-result?demo=failed");
-  await expect(page.getByRole("heading", { name: "Payment preview was not completed" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Try preview again" })).toBeVisible();
+test("legal notices are linked and marked as awaiting counsel review", async ({ page }) => {
+  for (const path of ["/legal/privacy", "/legal/terms", "/legal/refunds"]) {
+    await page.goto(path);
+    await expect(page.getByText(/awaiting legal counsel review/)).toBeVisible();
+  }
+  await page.goto("/auth");
+  await expect(page.getByRole("link", { name: "privacy notice" })).toHaveAttribute("href", "/legal/privacy");
 });
 
 test("delivery area persists into server-rendered eligibility", async ({ page }) => {
@@ -128,7 +131,7 @@ test("delivery area persists into server-rendered eligibility", async ({ page })
   await expect(page.locator("main")).toContainText(/outside|does not.*deliver|unavailable/i);
 });
 
-test("cart edits remain authoritative through checkout and pickup", async ({ page }) => {
+test("cart edits flow into a server quote, simulated payment and a server receipt", async ({ page }) => {
   await page.goto("/dishes/dish-jollof-chicken");
   await page.getByRole("button", { name: "Increase quantity" }).click();
   await page.getByRole("button", { name: "Add to order" }).click();
@@ -141,17 +144,23 @@ test("cart edits remain authoritative through checkout and pickup", async ({ pag
 
   await page.getByRole("link", { name: "Continue to checkout" }).click();
   await expect(page.getByText("Qty 3")).toBeVisible();
+  // Totals come from the (preview) server quote, not client arithmetic.
   await expect(page.getByText("₦11,950")).toBeVisible();
   await page.getByRole("radio", { name: /Pickup/ }).check();
   await expect(page.getByRole("heading", { name: "Delivery address" })).toHaveCount(0);
   await expect(page.getByText("₦10,750")).toBeVisible();
+  await expect(page.getByRole("link", { name: "refund and cancellation summary" })).toBeVisible();
   await page.getByRole("button", { name: "Continue to simulated payment" }).click();
-  await expect(page.getByRole("heading", { name: "Processing your payment preview" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Payment preview complete" })).toBeVisible();
+
+  await expect(page).toHaveURL(/\/checkout\/payment-result\?reference=.+&simulated=1/);
+  await expect(page.getByRole("heading", { name: "Confirming your payment" })).toBeVisible();
+  await page.getByRole("button", { name: "Simulate successful payment" }).click();
+  await expect(page.getByRole("heading", { name: "Payment confirmed" })).toBeVisible();
   await page.getByRole("link", { name: "View order confirmation" }).click();
-  await expect(page.getByRole("heading", { name: "Amaka's Kitchen has your preview order" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Amaka's Kitchen has your order" })).toBeVisible();
   await expect(page.getByText("₦10,750")).toBeVisible();
-  await expect(page.getByText("Pickup")).toBeVisible();
+  await expect(page.getByText("Pickup", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Cart with 0 items" })).toHaveCount(0);
 });
 
 test("expired drops and order receipts expose truthful totals", async ({ page }) => {

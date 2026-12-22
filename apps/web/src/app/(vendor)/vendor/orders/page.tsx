@@ -1,9 +1,15 @@
+import { transitionVendorOrderAction } from "@/features/vendor/actions";
 import { VendorOrdersView } from "@/features/vendor/operations/vendor-orders-view";
-import { repositories } from "@/lib/repositories";
-import { notFound } from "next/navigation";
+import { loadVendorDashboard } from "@/features/vendor/vendor-data";
+import { usesHttpApi } from "@/lib/repositories";
 
 export default async function VendorOrdersPage() {
-  const result = await repositories.vendor.getDashboard();
-  if (!result.ok) notFound();
-  return <VendorOrdersView immediateOrders={result.data.immediateOrders} mealDropOrders={result.data.mealDropOrders}/>;
+  const data = await loadVendorDashboard();
+  return (
+    <VendorOrdersView
+      immediateOrders={data.immediateOrders}
+      mealDropOrders={data.mealDropOrders}
+      onTransition={usesHttpApi ? transitionVendorOrderAction : undefined}
+    />
+  );
 }

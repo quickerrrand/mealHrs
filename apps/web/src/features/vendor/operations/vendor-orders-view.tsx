@@ -26,10 +26,13 @@ import {
   nextStage,
   orderLineTotalAmount,
   stageLabel,
+  transitionEvent,
+  type VendorOrderEvent,
   type VendorOrderStage,
 } from "./vendor-order-helpers";
 import styles from "./vendor-operations.module.css";
 import { useCustomerActivity } from "@/lib/customer-activity-context";
+import type { TransitionResult } from "../actions";
 
 type OrderState = "immediate" | "drop";
 type FulfillmentFilter = "all" | "delivery" | "pickup";
@@ -51,10 +54,14 @@ const priorityValue = (priority: VendorOrder["operational"]["priority"]) =>
 export function VendorOrdersView({
   immediateOrders,
   mealDropOrders,
+  onTransition,
 }: Readonly<{
   immediateOrders: readonly VendorOrder[];
   mealDropOrders: readonly VendorOrder[];
+  /** Server action for POST /v1/vendor/orders/:id/transition; omitted in mock mode (local preview only). */
+  onTransition?: ((orderId: string, event: VendorOrderEvent) => Promise<TransitionResult>) | undefined;
 }>) {
+  const live = Boolean(onTransition);
   const [tab, setTab] = useState<OrderState>("immediate");
   const [fulfillment, setFulfillment] = useState<FulfillmentFilter>("all");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
@@ -64,6 +71,7 @@ export function VendorOrdersView({
   const [stages, setStages] = useState<Record<string, VendorOrderStage>>({});
   const [cancelNotes, setCancelNotes] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState("");
+  const [pendingId, setPendingId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(immediateOrders[0]?.id ?? null);
   const [dialogOrder, setDialogOrder] = useState<VendorOrder | null>(null);
   const [cancelOrder, setCancelOrder] = useState<VendorOrder | null>(null);
@@ -115,19 +123,39 @@ export function VendorOrdersView({
     }
   };
 
-  const advance = (order: VendorOrder) => {
+  // Live mode: the API decides; a refused (409) transition shows the API's message and changes nothing.
+  const sendTransition = async (order: VendorOrder, event: VendorOrderEvent | null) => {
+    if (!onTransition) return true;
+    if (!event) return false;
+    setPendingId(order.id);
+    const result = await onTransition(order.id, event);
+    setPendingId(null);
+    if (!result.ok) setFeedback(`${order.reference}: ${result.message}`);
+    return result.ok;
+  };
+
+  const advance = async (order: VendorOrder) => {
     const current = getStage(order);
     const updated = nextStage(current, order.fulfillmentMode);
+    if (!(await sendTransition(order, transitionEvent(current, order.fulfillmentMode)))) return;
     setStages((prev) => ({ ...prev, [order.id]: updated }));
     updateOrderStage(order.reference, updated);
     updateOrderStage(order.id, updated);
     setSelectedId(order.id);
-    setFeedback(`${order.reference} is marked ${stageLabel(updated)} in this frontend preview only.`);
+    setFeedback(
+      live
+        ? `${order.reference} is now ${stageLabel(updated)}.`
+        : `${order.reference} is marked ${stageLabel(updated)} in this frontend preview only.`,
+    );
   };
 
-  const submitCancellation = (event: FormEvent<HTMLFormElement>) => {
+  const submitCancellation = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!cancelOrder) return;
+    if (!(await sendTransition(cancelOrder, "reject"))) {
+      setCancelOrder(null);
+      return;
+    }
     const form = new FormData(event.currentTarget);
     const reason = String(form.get("reason") ?? "Kitchen capacity reached");
     const note = String(form.get("note") ?? "").trim();
@@ -137,7 +165,9 @@ export function VendorOrdersView({
     updateOrderStage(cancelOrder.reference, "cancelled", fullReason);
     updateOrderStage(cancelOrder.id, "cancelled", fullReason);
     setFeedback(
-      `${cancelOrder.reference} marked cancelled (${reason}) in this frontend preview. No customer refund was issued.`,
+      live
+        ? `${cancelOrder.reference} was rejected (${reason}). MealHrs starts the customer's refund.`
+        : `${cancelOrder.reference} marked cancelled (${reason}) in this frontend preview. No customer refund was issued.`,
     );
     setCancelOrder(null);
   };
@@ -233,6 +263,7 @@ export function VendorOrdersView({
                   selected={selectedOrder?.id === order.id}
                   onAdvance={advance}
                   onDetails={showDetails}
+                  busy={pendingId === order.id}
                 />
               ))
             ) : (
@@ -253,6 +284,8 @@ export function VendorOrdersView({
               order={selectedOrder}
               stage={getStage(selectedOrder)}
               cancelNote={cancelNotes[selectedOrder.id]}
+              live={live}
+              busy={pendingId === selectedOrder.id}
               onAdvance={advance}
               onContact={contactPreview}
               onOpenCancel={() => setCancelOrder(selectedOrder)}
@@ -267,6 +300,8 @@ export function VendorOrdersView({
         order={dialogOrder}
         stage={dialogOrder ? getStage(dialogOrder) : "pending_vendor"}
         cancelNote={dialogOrder ? cancelNotes[dialogOrder.id] : undefined}
+        live={live}
+        busy={dialogOrder ? pendingId === dialogOrder.id : false}
         onOpenChange={(open) => {
           if (!open) setDialogOrder(null);
         }}
@@ -355,7 +390,9 @@ export function VendorOrdersView({
                   <p className={styles.eyebrow}>Order exception</p>
                   <Dialog.Title>Cancel or report issue · {cancelOrder.reference}</Dialog.Title>
                   <Dialog.Description>
-                    Record why the kitchen cannot fulfil or deliver this order. No real refund is triggered in preview mode.
+                    {live
+                      ? "Rejecting cancels the order and MealHrs starts the customer's refund. Only new paid orders can be rejected."
+                      : "Record why the kitchen cannot fulfil or deliver this order. No real refund is triggered in preview mode."}
                   </Dialog.Description>
                 </div>
                 <Dialog.Close asChild>
@@ -380,7 +417,7 @@ export function VendorOrdersView({
                 </label>
                 <footer>
                   <Button type="submit" variant="danger" block>
-                    Mark cancelled (preview)
+                    {live ? "Reject order" : "Mark cancelled (preview)"}
                   </Button>
                 </footer>
               </form>
@@ -615,10 +652,12 @@ function OrderRow({
   selected,
   onAdvance,
   onDetails,
+  busy,
 }: Readonly<{
   order: VendorOrder;
   stage: VendorOrderStage;
   selected: boolean;
+  busy: boolean;
   onAdvance: (order: VendorOrder) => void;
   onDetails: (order: VendorOrder, event: MouseEvent<HTMLButtonElement>) => void;
 }>) {
@@ -645,7 +684,7 @@ function OrderRow({
       <strong className={styles.total}>{formatMoney(order.total)}</strong>
       <div className={styles.actionGroup}>
         {actionable ? (
-          <Button size="sm" onClick={() => onAdvance(order)}>
+          <Button size="sm" disabled={busy} onClick={() => onAdvance(order)}>
             {nextActionLabel(stage, order.fulfillmentMode)}
           </Button>
         ) : (
@@ -665,6 +704,8 @@ function OrderDetailsDialog({
   order,
   stage,
   cancelNote,
+  live,
+  busy,
   onOpenChange,
   onContact,
   onAdvance,
@@ -674,6 +715,8 @@ function OrderDetailsDialog({
   order: VendorOrder | null;
   stage: VendorOrderStage;
   cancelNote?: string | undefined;
+  live: boolean;
+  busy: boolean;
   onOpenChange: (open: boolean) => void;
   onContact: (order: VendorOrder) => void;
   onAdvance: (order: VendorOrder) => void;
@@ -698,6 +741,8 @@ function OrderDetailsDialog({
               order={order}
               stage={stage}
               cancelNote={cancelNote}
+              live={live}
+              busy={busy}
               onAdvance={onAdvance}
               onContact={onContact}
               onOpenCancel={onOpenCancel}
@@ -717,11 +762,15 @@ function OrderDetails({
   onAdvance,
   onContact,
   onOpenCancel,
+  live,
+  busy,
   mobile = false,
 }: Readonly<{
   order: VendorOrder;
   stage: VendorOrderStage;
   cancelNote?: string | undefined;
+  live: boolean;
+  busy: boolean;
   onAdvance: (order: VendorOrder) => void;
   onContact: (order: VendorOrder) => void;
   onOpenCancel: () => void;
@@ -848,7 +897,7 @@ function OrderDetails({
       <footer className={styles.detailFooter}>
         {actionable ? (
           <div className={styles.detailFooterActions}>
-            <Button block onClick={() => onAdvance(order)}>
+            <Button block disabled={busy} onClick={() => onAdvance(order)}>
               {nextActionLabel(stage, order.fulfillmentMode)}
             </Button>
             <Button block size="sm" variant="ghost" onClick={onOpenCancel}>
@@ -860,7 +909,11 @@ function OrderDetails({
             {stageLabel(stage)}
           </Button>
         )}
-        <p>Frontend preview only. No real fulfilment, rider dispatch, or payment changes occur.</p>
+        <p>
+          {live
+            ? "Status changes are sent to MealHrs. Rider dispatch and customer messages are not connected yet."
+            : "Frontend preview only. No real fulfilment, rider dispatch, or payment changes occur."}
+        </p>
       </footer>
     </div>
   );

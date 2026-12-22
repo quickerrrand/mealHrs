@@ -1,4 +1,8 @@
+import { setCheckoutFreezeAction } from "@/features/admin/actions";
+import { loadAdminDashboard } from "@/features/admin/admin-data";
 import { AdminSettingsView } from "@/features/admin/governance/admin-governance";
-import { repositories } from "@/lib/repositories";
-export default async function Page(){const result=await repositories.admin.getDashboard();return result.ok?<AdminSettingsView settings={result.data.settings}/>:<AdminLoadError area="platform settings"/>;}
-function AdminLoadError({area}:{area:string}){return <div className="admin-page"><h1>We couldn&apos;t load {area}</h1><p>Please refresh this workspace or try again shortly.</p></div>}
+
+export default async function Page() {
+  const data = await loadAdminDashboard();
+  return <AdminSettingsView settings={data.settings} onSetFreeze={setCheckoutFreezeAction} />;
+}

@@ -1,15 +1,13 @@
 import { VendorDropsView } from "@/features/vendor/operations/vendor-drops-view";
-import { repositories } from "@/lib/repositories";
-import { notFound } from "next/navigation";
+import { loadVendorDashboard } from "@/features/vendor/vendor-data";
 
 export default async function VendorDropsPage() {
-  const result = await repositories.vendor.getDashboard();
-  if (!result.ok) notFound();
+  const data = await loadVendorDashboard();
   return (
     <VendorDropsView
-      mealDrops={result.data.mealDrops}
-      menu={result.data.menu}
-      deliveryZones={result.data.deliveryZones}
+      mealDrops={data.mealDrops}
+      menu={data.menu}
+      deliveryZones={data.deliveryZones}
       now={new Date().toISOString()}
     />
   );

@@ -7,7 +7,10 @@ import { repositories } from "@/lib/repositories";
 export default async function VendorPage({ params }: Readonly<{ params: Promise<{ vendorSlug: string }> }>) {
   const [{ vendorSlug }, activeAreaId] = await Promise.all([params, getActiveAreaId()]);
   const vendorResult = await repositories.catalog.getVendorBySlug(vendorSlug);
-  if (!vendorResult.ok) notFound();
+  if (!vendorResult.ok) {
+    if (vendorResult.error.code === "not_found") notFound();
+    throw new Error(vendorResult.error.message);
+  }
   const vendor = vendorResult.data;
   const [menuResult, dropsResult, eligibility] = await Promise.all([
     repositories.catalog.getVendorMenu(vendor.id),
@@ -15,6 +18,8 @@ export default async function VendorPage({ params }: Readonly<{ params: Promise<
     repositories.delivery.checkEligibility({ vendorId: vendor.id, areaId: activeAreaId }),
   ]);
   if (!eligibility.ok) throw new Error(eligibility.error.message);
+  if (!menuResult.ok) throw new Error(menuResult.error.message);
+  if (!dropsResult.ok) throw new Error(dropsResult.error.message);
   const location = areaName(activeAreaId);
   const now = new Date().toISOString();
 
@@ -22,8 +27,8 @@ export default async function VendorPage({ params }: Readonly<{ params: Promise<
     <VendorStorefrontProfile
       vendor={vendor}
       eligibility={eligibility.data}
-      initialMenu={menuResult.ok ? menuResult.data.map(({ dish, offer }) => ({ dish, offer, vendor })) : []}
-      initialDrops={dropsResult.ok ? dropsResult.data : []}
+      initialMenu={menuResult.data.map(({ dish, offer }) => ({ dish, offer, vendor }))}
+      initialDrops={dropsResult.data}
       now={now}
       location={location}
     />

@@ -7,7 +7,8 @@ import styles from "@/features/discovery/discovery.module.css";
 
 export default async function FollowingPage() {
   const result = await repositories.discovery.getFollowedVendors();
-  const vendors = result.ok ? result.data : [];
+  if (!result.ok) throw new Error(result.error.message);
+  const vendors = result.data;
 
   return (
     <div className="page">

@@ -17,7 +17,7 @@ export default async function DiscoverPage() {
     caption: post.caption,
     media: post.media,
     engagement: post.engagement,
-    ...(dish && offer ? { meal: { dishId: dish.id, offerId: offer.id, name: dish.name, imageUrl: dish.imageUrl, price: offer.price, offerStatus: offer.orderingMode === "meal_drop" ? "preorder" as const : "available" as const, ...(offer.mealDropId ? { mealDropId: offer.mealDropId } : {}) } } : {}),
+    ...(dish && offer ? { meal: { dishId: dish.id, offerId: offer.id, name: dish.name, imageUrl: dish.imageUrl, price: offer.price, offerStatus: offer.availability.status === "unavailable" ? "unavailable" as const : offer.orderingMode === "meal_drop" ? "preorder" as const : "available" as const, optionGroups: dish.optionGroups, ...(offer.mealDropId ? { mealDropId: offer.mealDropId } : {}) } } : {}),
   }));}
   return <ReelsFeed feeds={feeds}/>;
 }

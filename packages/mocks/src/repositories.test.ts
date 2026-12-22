@@ -116,10 +116,7 @@ describe("discovery, commerce, and account mock adapters", () => {
     expect(followed.ok).toBe(true);
   });
 
-  it("commerce: getCart, getOrders, getOrder", async () => {
-    const cart = await mockRepositories.commerce.getCart();
-    expect(cart.ok).toBe(true);
-
+  it("commerce: getOrders, getOrder", async () => {
     const orders = await mockRepositories.commerce.getOrders();
     expect(orders.ok).toBe(true);
     if (orders.ok && orders.data.length > 0) {
@@ -143,5 +140,32 @@ describe("discovery, commerce, and account mock adapters", () => {
 
     const adminDash = await mockRepositories.admin.getDashboard();
     expect(adminDash.ok).toBe(true);
+  });
+
+  it("commerce: preview quote prices on the server side and checkout is idempotent", async () => {
+    const input = {
+      vendorId: asVendorId("vendor-amaka"),
+      orderingMode: "immediate" as const,
+      fulfillmentMode: "pickup" as const,
+      items: [{ offerId: asOfferId("offer-jollof-now"), quantity: 3 }],
+    };
+    const quote = await mockRepositories.commerce.quote(input);
+    expect(quote.ok && quote.data.issues).toEqual([]);
+    expect(quote.ok && quote.data.totalKobo).toBe(3 * 350_000 + 25_000);
+
+    const wrong = await mockRepositories.commerce.quote({ ...input, vendorId: asVendorId("vendor-butter-crumb") });
+    expect(wrong.ok && wrong.data.issues.map((issue) => issue.code)).toContain("wrong_vendor");
+
+    const idempotencyKey = "4b1c8a52-1d7e-4f0a-9d3c-0f3c2a8b9e11";
+    const first = await mockRepositories.commerce.checkout({ ...input, idempotencyKey });
+    const second = await mockRepositories.commerce.checkout({ ...input, idempotencyKey });
+    expect(first.ok && second.ok && first.data.order.id === second.data.order.id).toBe(true);
+    if (!first.ok) return;
+    const pending = await mockRepositories.commerce.getPaymentStatus(first.data.payment.reference);
+    expect(pending.ok && pending.data.paymentStatus).toBe("pending");
+    await mockRepositories.commerce.completeSimulatedPayment(first.data.payment.reference, { outcome: "success" });
+    const paid = await mockRepositories.commerce.getPaymentStatus(first.data.payment.reference);
+    expect(paid.ok && paid.data.paymentStatus).toBe("paid");
+    expect((await mockRepositories.commerce.getPaymentStatus("unknown")).ok).toBe(false);
   });
 });

@@ -123,8 +123,8 @@ export function VendorVerificationView({
               </strong>
             </div>
             <div className={styles.fact}>
-              <span>Settlement cadence</span>
-              <strong>{payoutAccount.settlementSchedule}</strong>
+              <span>Payouts</span>
+              <strong>Not available yet</strong>
             </div>
           </div>
         </section>

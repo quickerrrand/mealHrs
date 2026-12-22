@@ -1,3 +1,8 @@
+import { refundOrderAction } from "@/features/admin/actions";
+import { loadAdminDashboard } from "@/features/admin/admin-data";
 import { DisputesView } from "@/features/admin/operations/admin-operations";
-import { repositories } from "@/lib/repositories";
-export default async function Page(){const result=await repositories.admin.getDashboard();return result.ok?<DisputesView disputes={result.data.disputes}/>:<p>Unable to load disputes.</p>;}
+
+export default async function Page() {
+  const data = await loadAdminDashboard();
+  return <DisputesView disputes={data.disputes} onRefund={refundOrderAction} />;
+}

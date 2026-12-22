@@ -22,9 +22,8 @@ export const viewport: Viewport = {
 };
 
 export default async function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
-  const [areasResult, vendorDashboardResult, initialAreaId, cookieStore] = await Promise.all([
+  const [areasResult, initialAreaId, cookieStore] = await Promise.all([
     repositories.delivery.getAreas(),
-    repositories.vendor.getDashboard(),
     getActiveAreaId(),
     cookies(),
   ]);
@@ -36,7 +35,6 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
         <Providers
           initialAreaId={initialAreaId}
           initialAreas={initialAreas}
-          vendorDashboard={vendorDashboardResult.ok ? vendorDashboardResult.data : null}
           initialIsVendorCustomerView={initialIsVendorCustomerView}
         >
           {children}

@@ -1,6 +1,5 @@
 import type {
   AreaId,
-  Cart,
   CustomerAddress,
   CustomerProfile,
   DeliveryEligibility,
@@ -20,7 +19,21 @@ import type {
   AdminDashboardSnapshot,
 } from "@mealhrs/domain";
 import type { Result } from "./result";
-import type { LegacyCheckoutInput, LegacyCheckoutResponse } from "./mutations";
+import type { AdminRefundInput, KillswitchInput, RefundResponse, VendorOrderTransitionInput } from "./api";
+import type {
+  AuthUser,
+  CheckoutInput,
+  CheckoutResponse,
+  OtpRequestInput,
+  OtpRequestResponse,
+  OtpVerifyInput,
+  OtpVerifyResponse,
+  PaymentStatusResponse,
+  PlatformStatus,
+  Quote,
+  QuoteInput,
+  SimulatorCompleteInput,
+} from "./api";
 
 export type Page<T> = Readonly<{
   items: readonly T[];
@@ -66,18 +79,27 @@ export interface DeliveryRepository {
   checkEligibility(input: Readonly<{ vendorId: VendorId; areaId: AreaId }>): Promise<Result<DeliveryEligibility>>;
 }
 
+/** An order as its owner sees it: `pickupCode` is generated server-side and returned only to the owner. */
+export type CustomerOrder = Order & Readonly<{ pickupCode?: string | null }>;
+
 export interface CommerceRepository {
-  getCart(): Promise<Result<Cart | null>>;
   getOrders(): Promise<Result<readonly Order[]>>;
-  getOrder(orderId: OrderId): Promise<Result<Order>>;
-  checkout(input: LegacyCheckoutInput): Promise<Result<LegacyCheckoutResponse>>;
-  verifyPayment?(reference: string): Promise<Result<{
-    success: boolean;
-    status: string;
-    orderId: string;
-    reference: string;
-    paystackReference?: string;
-  }>>;
+  getOrder(orderId: OrderId): Promise<Result<CustomerOrder>>;
+  /** Server-priced quote; checkout is allowed only when `issues` is empty. */
+  quote(input: QuoteInput): Promise<Result<Quote>>;
+  checkout(input: CheckoutInput): Promise<Result<CheckoutResponse>>;
+  getPaymentStatus(reference: string): Promise<Result<PaymentStatusResponse>>;
+  /** Simulator only (never in production): runs the same transition as the payment webhook. */
+  completeSimulatedPayment(reference: string, input: SimulatorCompleteInput): Promise<Result<null>>;
+  getPlatformStatus(): Promise<Result<PlatformStatus>>;
+}
+
+export interface AuthRepository {
+  requestOtp(input: OtpRequestInput): Promise<Result<OtpRequestResponse>>;
+  verifyOtp(input: OtpVerifyInput): Promise<Result<OtpVerifyResponse>>;
+  /** `null` when the session is missing or expired. */
+  getMe(): Promise<Result<AuthUser | null>>;
+  logout(): Promise<Result<null>>;
 }
 
 export interface AccountRepository {
@@ -87,10 +109,16 @@ export interface AccountRepository {
 
 export interface VendorRepository {
   getDashboard(): Promise<Result<VendorDashboardSnapshot>>;
+  /** POST /v1/vendor/orders/:id/transition. Illegal transitions fail with code "conflict" and the API's message. */
+  transitionOrder(orderId: OrderId, input: VendorOrderTransitionInput): Promise<Result<Readonly<{ order: Order }>>>;
 }
 
 export interface AdminRepository {
   getDashboard(): Promise<Result<AdminDashboardSnapshot>>;
+  /** POST /v1/admin/killswitch; the actor comes from the session. Read the state with commerce.getPlatformStatus(). */
+  setKillswitch(input: KillswitchInput): Promise<Result<PlatformStatus>>;
+  /** POST /v1/admin/orders/:id/refund; idempotent on input.idempotencyKey. */
+  refundOrder(orderId: OrderId, input: AdminRefundInput): Promise<Result<RefundResponse>>;
 }
 
 export interface AppRepositories {
@@ -98,6 +126,7 @@ export interface AppRepositories {
   catalog: CatalogRepository;
   delivery: DeliveryRepository;
   commerce: CommerceRepository;
+  auth: AuthRepository;
   account: AccountRepository;
   vendor: VendorRepository;
   admin: AdminRepository;

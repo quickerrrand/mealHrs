@@ -8,7 +8,8 @@ export default async function SavedPage() {
     loadAllMeals(),
     repositories.discovery.getFollowedVendors(),
   ]);
-  const vendors = vendorsResult.ok ? vendorsResult.data : [];
+  if (!vendorsResult.ok) throw new Error(vendorsResult.error.message);
+  const vendors = vendorsResult.data;
 
   return (
     <div className="page">

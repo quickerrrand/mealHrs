@@ -33,18 +33,12 @@ export function VendorSettingsView({
   settings,
   operatingSchedule,
   teamMembers = [],
-  payoutAccount = {
-    bankName: "Access Bank",
-    accountNumberMasked: "•••• 4821",
-    accountName: "Amaka Okafor Kitchen Ventures",
-    settlementSchedule: "Next business day (T+1 preview)",
-    verified: true,
-  },
+  payoutAccount = null,
 }: Readonly<{
   settings: VendorDashboardSettings;
   operatingSchedule?: VendorOperatingSchedule;
   teamMembers?: readonly VendorTeamMember[];
-  payoutAccount?: VendorPayoutAccountPreview;
+  payoutAccount?: VendorPayoutAccountPreview | null;
 }>) {
   const {
     acceptsOrders,
@@ -84,7 +78,8 @@ export function VendorSettingsView({
   const [availabilitySaved, setAvailabilitySaved] = useState(false);
 
   // Payout bank state
-  const [bankInfo, setBankInfo] = useState<VendorPayoutAccountPreview>(payoutAccount);
+  const [bankInfo, setBankInfo] = useState<VendorPayoutAccountPreview | null>(payoutAccount);
+  const [bankError, setBankError] = useState("");
   const [editBankOpen, setEditBankOpen] = useState(false);
   const [bankFeedback, setBankFeedback] = useState("");
 
@@ -129,19 +124,26 @@ export function VendorSettingsView({
     const accountNumber = String(data.get("accountNumber") ?? "").trim();
     const accountName = String(data.get("accountName") ?? "").trim();
 
-    if (bankName.length < 2 || accountNumber.length < 10 || accountName.length < 3) {
+    if (!/^\d{10}$/.test(accountNumber)) {
+      setBankError("Enter the 10-digit NUBAN account number (digits only).");
+      return;
+    }
+    if (bankName.length < 2 || accountName.length < 3) {
+      setBankError("Choose a bank and enter the account holder name.");
       return;
     }
 
+    setBankError("");
+    // Only the last 4 digits are kept; the account is unverified until MealHrs checks it.
     setBankInfo({
       bankName,
       accountNumberMasked: `•••• ${accountNumber.slice(-4)}`,
       accountName,
-      settlementSchedule: "Next business day (T+1 preview)",
-      verified: true,
+      settlementSchedule: "Payouts are not available yet",
+      verified: false,
     });
     setEditBankOpen(false);
-    setBankFeedback("Settlement bank details updated for this preview.");
+    setBankFeedback("Updated locally (preview) — not saved. The account shows as pending verification.");
   };
 
   return (
@@ -336,7 +338,7 @@ export function VendorSettingsView({
               {saved ? (
                 <p className={`${styles.formHint} ${styles.saved}`} role="status">
                   <Check aria-hidden="true" size={14} />
-                  Preferences saved locally
+                  Preferences updated locally (preview) — not saved
                 </p>
               ) : null}
             </div>
@@ -376,7 +378,7 @@ export function VendorSettingsView({
         >
           <h2>Granular service pauses</h2>
           <p className="vendor-muted">
-            Pausing new orders stops checkout immediately without affecting previously confirmed commitments.
+            In this preview, pausing changes this workspace only. When connected, pausing will stop new checkouts without affecting confirmed orders.
           </p>
 
           <div className={styles.setting}>
@@ -485,7 +487,7 @@ export function VendorSettingsView({
               {availabilitySaved ? (
                 <p className={`${styles.formHint} ${styles.saved}`} role="status">
                   <Check aria-hidden="true" size={14} />
-                  Availability preferences saved locally
+                  Availability updated locally (preview) — not saved
                 </p>
               ) : null}
             </div>
@@ -714,7 +716,7 @@ export function VendorSettingsView({
             <div>
               <h2>Settlement bank account</h2>
               <p className="vendor-muted" style={{ margin: 0 }}>
-                Earnings from delivered orders are automatically disbursed to this Nigerian bank account.
+                Payouts are not available yet. MealHrs has switched payouts off until a settlement provider is approved.
               </p>
             </div>
             <Button
@@ -734,6 +736,7 @@ export function VendorSettingsView({
             </p>
           ) : null}
 
+          {bankInfo ? (
           <div
             style={{
               padding: "16px",
@@ -753,7 +756,7 @@ export function VendorSettingsView({
                 </span>
               </div>
               <Status tone={bankInfo.verified ? "success" : "warning"}>
-                {bankInfo.verified ? "Verified for payouts" : "Verification required"}
+                {bankInfo.verified ? "Verified" : "Pending verification"}
               </Status>
             </div>
             <div className={styles.formGrid}>
@@ -762,11 +765,14 @@ export function VendorSettingsView({
                 <strong>{bankInfo.accountName}</strong>
               </div>
               <div className={styles.fact}>
-                <span>Settlement schedule</span>
-                <strong>{bankInfo.settlementSchedule}</strong>
+                <span>Payouts</span>
+                <strong>Not available yet</strong>
               </div>
             </div>
           </div>
+          ) : (
+            <p className="vendor-muted">No payout account on file yet.</p>
+          )}
 
           <div className="cluster" style={{ gap: 10 }}>
             <Button asChild size="sm" variant="secondary">
@@ -778,7 +784,7 @@ export function VendorSettingsView({
             <Button asChild size="sm" variant="ghost">
               <Link href="/vendor/earnings">
                 <Wallet aria-hidden="true" size={14} />
-                View recent settlements
+                View earnings
               </Link>
             </Button>
           </div>
@@ -807,8 +813,11 @@ export function VendorSettingsView({
                   </Dialog.Close>
                 </div>
                 <form className={styles.dialogBody} onSubmit={handleSaveBank} noValidate>
+                  {bankError ? (
+                    <Notice tone="danger">{bankError}</Notice>
+                  ) : null}
                   <Field label="Bank name">
-                    <select name="bankName" defaultValue={bankInfo.bankName}>
+                    <select name="bankName" defaultValue={bankInfo?.bankName ?? "Access Bank"}>
                       <option value="Access Bank">Access Bank</option>
                       <option value="Guaranty Trust Bank (GTBank)">
                         Guaranty Trust Bank (GTBank)
@@ -826,16 +835,17 @@ export function VendorSettingsView({
                   <Field label="10-digit NUBAN account number">
                     <input
                       name="accountNumber"
-                      type="tel"
+                      inputMode="numeric"
+                      pattern="\d{10}"
                       maxLength={10}
-                      defaultValue="0123456789"
+                      autoComplete="off"
                       required
                     />
                   </Field>
                   <Field label="Account holder name">
                     <input
                       name="accountName"
-                      defaultValue={bankInfo.accountName}
+                      defaultValue={bankInfo?.accountName ?? ""}
                       required
                     />
                   </Field>

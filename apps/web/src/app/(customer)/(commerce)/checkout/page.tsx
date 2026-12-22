@@ -1,27 +1,34 @@
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
 import { CheckoutView } from "@/features/checkout/checkout-view";
-import { repositories } from "@/lib/repositories";
 import { getActiveAreaId } from "@/lib/active-area";
+import { repositories, usesHttpApi } from "@/lib/repositories";
+import { requireRole } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Checkout" };
 
 export default async function CheckoutPage() {
-  const [cartResult, addressesResult, areasResult, mealsResult, activeAreaId] = await Promise.all([
-    repositories.commerce.getCart(),
+  await requireRole("customer", "vendor", "admin");
+  const [addressesResult, areasResult, mealsResult, statusResult, activeAreaId] = await Promise.all([
     repositories.account.getAddresses(),
     repositories.delivery.getAreas(),
     repositories.catalog.listMeals(),
+    repositories.commerce.getPlatformStatus(),
     getActiveAreaId(),
   ]);
-  if (!cartResult.ok || !cartResult.data || !addressesResult.ok || !areasResult.ok || !mealsResult.ok) notFound();
-  const cart = cartResult.data;
+  // Outages show the error boundary with a retry instead of a misleading 404 (M-10).
+  if (!areasResult.ok) throw new Error(areasResult.error.message);
+  if (!mealsResult.ok) throw new Error(mealsResult.error.message);
+  if (!statusResult.ok) throw new Error(statusResult.error.message);
   const vendors = [...new Map(mealsResult.data.map((entry) => [entry.vendor.id, entry.vendor])).values()];
-  if (!vendors.some((vendor) => vendor.id === cart.vendorId)) notFound();
-  const eligibilities = await Promise.all(vendors.flatMap((vendor) => areasResult.data.map(async (area) => {
-    const result = await repositories.delivery.checkEligibility({ vendorId: vendor.id, areaId: area.id });
-    if (!result.ok) notFound();
-    return { vendorId: vendor.id, areaId: area.id, eligibility: result.data };
-  })));
-  return <CheckoutView activeAreaId={activeAreaId} addresses={addressesResult.data} areas={areasResult.data} eligibilities={eligibilities} seed={cart} vendors={vendors} />;
+  const checkoutPause = statusResult.data.checkoutFrozen ? (statusResult.data.reason ?? "") : null;
+  return (
+    <CheckoutView
+      activeAreaId={activeAreaId}
+      addresses={addressesResult.ok ? addressesResult.data : []}
+      areas={areasResult.data}
+      checkoutPause={checkoutPause}
+      previewMode={!usesHttpApi}
+      vendors={vendors}
+    />
+  );
 }

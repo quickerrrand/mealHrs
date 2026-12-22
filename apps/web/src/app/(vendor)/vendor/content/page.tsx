@@ -1,16 +1,14 @@
 import { VendorContentView } from "@/features/vendor/operations/vendor-content-view";
-import { repositories } from "@/lib/repositories";
-import { notFound } from "next/navigation";
+import { loadVendorDashboard } from "@/features/vendor/vendor-data";
 
 export default async function VendorContentPage() {
-  const result = await repositories.vendor.getDashboard();
-  if (!result.ok) notFound();
+  const data = await loadVendorDashboard();
   return (
     <VendorContentView
-      contentDrafts={result.data.contentDrafts}
-      menu={result.data.menu}
-      posts={result.data.posts}
-      postInsights={result.data.postInsights}
+      contentDrafts={data.contentDrafts}
+      menu={data.menu}
+      posts={data.posts}
+      postInsights={data.postInsights}
     />
   );
 }

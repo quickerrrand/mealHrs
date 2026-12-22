@@ -1,4 +1,7 @@
+import type { VendorOrderTransitionInput } from "@mealhrs/contracts";
 import type { VendorOrder } from "@mealhrs/domain";
+
+export type VendorOrderEvent = VendorOrderTransitionInput["event"];
 
 export type VendorOrderStage =
   | "pending_vendor"
@@ -81,6 +84,25 @@ export function nextStage(stage: VendorOrderStage, fulfillmentMode: "delivery" |
     case "delivered":
     case "cancelled":
       return stage;
+  }
+}
+
+/** The API event that moves an order out of `stage`; null when the order is finished. */
+export function transitionEvent(stage: VendorOrderStage, fulfillmentMode: "delivery" | "pickup"): VendorOrderEvent | null {
+  switch (stage) {
+    case "pending_vendor":
+      return "accept";
+    case "confirmed":
+      return "start_preparing";
+    case "preparing":
+      return "mark_ready";
+    case "ready":
+      return fulfillmentMode === "pickup" ? "complete" : "dispatch";
+    case "out_for_delivery":
+      return "complete";
+    case "delivered":
+    case "cancelled":
+      return null;
   }
 }
 

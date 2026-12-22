@@ -4,25 +4,21 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { CustomerContextProvider } from "./customer-context";
 import type { ActiveArea } from "./customer-context";
-import type { AreaId } from "@mealhrs/domain";
-import type { VendorDashboardSnapshot } from "@mealhrs/domain";
+import type { AreaId, VendorDashboardSnapshot } from "@mealhrs/domain";
 import { MenuPreviewProvider } from "./menu-preview-context";
 import { DeliveryPreviewProvider } from "./delivery-preview-context";
 import { StorefrontPreviewProvider } from "./storefront-preview-context";
 import { CustomerActivityProvider } from "./customer-activity-context";
-import { AdminActivityProvider } from "./admin-activity-context";
 
 export function Providers({
   children,
   initialAreaId,
   initialAreas,
-  vendorDashboard,
   initialIsVendorCustomerView = false,
 }: {
   children: ReactNode;
   initialAreaId: AreaId;
   initialAreas: readonly ActiveArea[];
-  vendorDashboard: VendorDashboardSnapshot | null;
   initialIsVendorCustomerView?: boolean;
 }) {
   const [queryClient] = useState(
@@ -46,16 +42,24 @@ export function Providers({
         initialAreas={initialAreas}
         initialIsVendorCustomerView={initialIsVendorCustomerView}
       >
-        <StorefrontPreviewProvider dashboard={vendorDashboard}>
-          <DeliveryPreviewProvider dashboard={vendorDashboard}>
-            <MenuPreviewProvider dashboard={vendorDashboard}>
-              <CustomerActivityProvider>
-                <AdminActivityProvider>{children}</AdminActivityProvider>
-              </CustomerActivityProvider>
-            </MenuPreviewProvider>
-          </DeliveryPreviewProvider>
-        </StorefrontPreviewProvider>
+        <CustomerActivityProvider>
+          {children}
+        </CustomerActivityProvider>
       </CustomerContextProvider>
     </QueryClientProvider>
+  );
+}
+
+/**
+ * Vendor-workspace preview state (menu, delivery zones, storefront). Mount it only inside the
+ * authenticated /vendor layout with that vendor's own dashboard; customer pages never see it (C-2).
+ */
+export function VendorPreviewProviders({ children, dashboard }: Readonly<{ children: ReactNode; dashboard: VendorDashboardSnapshot | null }>) {
+  return (
+    <StorefrontPreviewProvider dashboard={dashboard}>
+      <DeliveryPreviewProvider dashboard={dashboard}>
+        <MenuPreviewProvider dashboard={dashboard}>{children}</MenuPreviewProvider>
+      </DeliveryPreviewProvider>
+    </StorefrontPreviewProvider>
   );
 }

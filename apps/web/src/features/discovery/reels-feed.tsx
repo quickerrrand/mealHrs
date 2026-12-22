@@ -1,7 +1,7 @@
 "use client";
 
 import * as Dialog from "@radix-ui/react-dialog";
-import { asAreaId, formatMoney, type DishId, type FeedMode, type MediaAsset, type Money, type OfferId, type VendorId } from "@mealhrs/domain";
+import { asAreaId, formatMoney, type DishId, type DishOptionGroup, type FeedMode, type MediaAsset, type Money, type OfferId, type VendorId } from "@mealhrs/domain";
 import { Bookmark, ChevronRight, Compass, Heart, MapPin, MessageCircle, Minus, Plus, Search, Share2, ShoppingBag, UserRound, X } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
@@ -9,13 +9,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } 
 import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/ui/logo";
 import { Status } from "@/components/ui/status";
-import { addCartItem } from "@/features/cart/cart-store";
+import type { CartLine } from "@/features/cart/cart-store";
+import { useAddToCart } from "@/features/cart/use-add-to-cart";
+import { prefersReducedMotion } from "@/features/settings/motion-preference";
 import { useCustomerContext } from "@/lib/customer-context";
-import { isImmediateOrderingOpen, type MenuPreviewItem, useMenuPreview } from "@/lib/menu-preview-context";
 import { useCustomerActivity } from "@/lib/customer-activity-context";
 import styles from "./discovery.module.css";
 
-export type ReelItem = Readonly<{ id: string; vendor: Readonly<{ id: VendorId; name: string; handle: string; slug: string; publicArea: string; verified: boolean }>; caption: string; media: MediaAsset; engagement: Readonly<{ likes: number; comments: number; saves: number }>; meal?: Readonly<{ dishId: DishId; offerId: OfferId; name: string; imageUrl: string; price: Money; offerStatus: "available" | "preorder" | "unavailable"; mealDropId?: string }> }>;
+export type ReelItem = Readonly<{ id: string; vendor: Readonly<{ id: VendorId; name: string; handle: string; slug: string; publicArea: string; verified: boolean }>; caption: string; media: MediaAsset; engagement: Readonly<{ likes: number; comments: number; saves: number }>; meal?: Readonly<{ dishId: DishId; offerId: OfferId; name: string; imageUrl: string; price: Money; offerStatus: "available" | "preorder" | "unavailable"; mealDropId?: string; optionGroups?: readonly DishOptionGroup[] }> }>;
 export type ReelFeeds = Readonly<Record<string, Readonly<Record<FeedMode, readonly ReelItem[]>>>>;
 type Comment = Readonly<{ id: string; author: string; body: string }>;
 type CommentReaction = "like" | "love";
@@ -25,7 +26,7 @@ const shareContacts = [{ name: "Amara", initials: "A" }, { name: "Teni", initial
 
 export function ReelsFeed({ feeds }: Readonly<{ feeds: ReelFeeds }>) {
   const { activeArea, setActiveArea } = useCustomerContext();
-  const { items: menuItems, schedule } = useMenuPreview();
+  const { add: addToCart, ui: addToCartUi } = useAddToCart();
   const { isVendorFollowed, toggleFollowVendor, isPostSaved, toggleSavePost } = useCustomerActivity();
   const [mode, setMode] = useState<FeedMode>("near_me");
   const [liked, setLiked] = useState<Set<string>>(new Set());
@@ -43,13 +44,7 @@ export function ReelsFeed({ feeds }: Readonly<{ feeds: ReelFeeds }>) {
   const [feedback, setFeedback] = useState("");
   const [heartBurstId, setHeartBurstId] = useState<string | null>(null);
   const [carouselSlides, setCarouselSlides] = useState<Record<string, number>>({});
-  const items = useMemo(() => (feeds[activeArea.id]?.[mode] ?? []).map((item) => {
-    if (!item.meal) return item;
-    const preview = menuItems.find((entry) => entry.offer.id === item.meal?.offerId);
-    if (!preview) return item;
-    const unavailable = preview.archived || preview.remainingToday < 1 || (preview.offer.orderingMode === "immediate" && !isImmediateOrderingOpen(schedule)) || preview.offer.availability?.status === "unavailable";
-    return { ...item, meal: { ...item.meal, dishId: preview.dish.id, offerId: preview.offer.id, name: preview.dish.name, imageUrl: preview.dish.imageUrl, price: preview.offer.price, offerStatus: unavailable ? "unavailable" as const : preview.offer.orderingMode === "meal_drop" ? "preorder" as const : "available" as const } };
-  }), [activeArea.id, feeds, menuItems, mode, schedule]);
+  const items = useMemo(() => feeds[activeArea.id]?.[mode] ?? [], [activeArea.id, feeds, mode]);
   const feedRef = useRef<HTMLDivElement>(null);
   const videos = useRef(new Map<string, HTMLVideoElement>());
   const mealTrigger = useRef<HTMLElement | null>(null);
@@ -71,7 +66,8 @@ export function ReelsFeed({ feeds }: Readonly<{ feeds: ReelFeeds }>) {
     root.querySelectorAll<HTMLElement>("[data-reel-id]").forEach((node) => observer.observe(node));
     return () => observer.disconnect();
   }, [items]);
-  useEffect(() => { videos.current.forEach((video, id) => { if (id === activeId) void video.play().catch(() => undefined); else video.pause(); }); }, [activeId]);
+  // Autoplay only when the visitor has not asked for reduced motion (OS setting or the in-app preference).
+  useEffect(() => { const reduce = prefersReducedMotion(); videos.current.forEach((video, id) => { if (id === activeId && !reduce) void video.play().catch(() => undefined); else video.pause(); }); }, [activeId]);
   useEffect(() => {
     if (!feedback) return;
     const timer = window.setTimeout(() => setFeedback(""), 2200);
@@ -130,14 +126,14 @@ export function ReelsFeed({ feeds }: Readonly<{ feeds: ReelFeeds }>) {
       <aside className={`${styles.feedSide} ${styles.context}`}>{context?.meal ? <div className={styles.contextCard}><Status tone={context.meal.offerStatus === "preorder" ? "warning" : context.meal.offerStatus === "unavailable" ? "neutral" : "success"}>{context.meal.offerStatus === "preorder" ? "Pre-order" : context.meal.offerStatus === "unavailable" ? "Unavailable" : "Available now"}</Status><h2>{context.meal.name}</h2><p>{context.vendor.name} · {mode === "explore_nigeria" ? "Check eligibility before ordering" : `Serving ${activeArea.name}`}</p><div className={styles.contextFact}><span>Meal</span><strong>{formatMoney(context.meal.price)}</strong></div><Button block onClick={(event) => { mealTrigger.current = event.currentTarget; setSelected(context); }}>View meal</Button></div> : null}</aside>
     </div>
     {feedback && <p className={styles.feedFeedback} role="status">{feedback}</p>}
-    <MealDialog key={selected?.meal?.offerId ?? "no-meal"} selected={selected} menuItem={selected?.meal ? menuItems.find((item) => item.offer.id === selected.meal?.offerId) : undefined} quantity={quantity} setQuantity={setQuantity} onAdd={(item) => { addCartItem({ vendorId: selected!.vendor.id, orderingMode: "immediate" }, item); setSelected(null); setFeedback(`${item.name} added to your order`); }} onOpenChange={(open) => !open && setSelected(null)} onCloseAutoFocus={(event) => { event.preventDefault(); mealTrigger.current?.focus(); }}/>
+    {addToCartUi}
+    <MealDialog key={selected?.meal?.offerId ?? "no-meal"} selected={selected} quantity={quantity} setQuantity={setQuantity} onAdd={(item) => { addToCart({ vendorId: selected!.vendor.id, orderingMode: "immediate" }, item); setSelected(null); }} onOpenChange={(open) => !open && setSelected(null)} onCloseAutoFocus={(event) => { event.preventDefault(); mealTrigger.current?.focus(); }}/>
     <CommentsDialog item={commenting} comments={commenting ? comments[commenting.id] ?? [] : []} draft={commentDraft} reactions={commentReactions} setDraft={setCommentDraft} onReact={toggleCommentReaction} onSubmit={submitComment} onOpenChange={(open) => !open && setCommenting(null)}/>
     <ShareDialog item={sharing} onOpenChange={(open) => !open && setSharing(null)} onCopied={() => { setSharing(null); setFeedback("Link copied"); }} onReposted={() => { setSharing(null); setFeedback("Reposted in this frontend preview"); }} onSent={(name) => { setSharing(null); setFeedback(`Sent to ${name} in this frontend preview`); }}/>
   </div>;
 }
 
 function MealDialog({
-  menuItem,
   onAdd,
   onCloseAutoFocus,
   onOpenChange,
@@ -145,18 +141,7 @@ function MealDialog({
   selected,
   setQuantity,
 }: Readonly<{
-  menuItem: MenuPreviewItem | undefined;
-  onAdd: (item: Readonly<{
-    id: string;
-    dishId: DishId;
-    offerId: OfferId;
-    name: string;
-    imageUrl: string;
-    unitPrice: Money;
-    quantity: number;
-    selectedOptions: readonly Readonly<{ name: string; value: string; priceDelta: Money }>[];
-    instructions?: string;
-  }>) => void;
+  onAdd: (item: CartLine) => void;
   onCloseAutoFocus: (event: Event) => void;
   onOpenChange: (open: boolean) => void;
   quantity: number;
@@ -166,20 +151,19 @@ function MealDialog({
   const [selections, setSelections] = useState<Record<string, readonly string[]>>({});
   const [instructions, setInstructions] = useState("");
   const meal = selected?.meal;
-  const groups = menuItem?.dish.optionGroups ?? [];
+  const groups = meal?.optionGroups ?? [];
 
   if (!meal) return null;
 
-  const selectedOptions = groups.flatMap((group) =>
-    group.choices
-      .filter((choice) => selections[group.id]?.includes(choice.id))
-      .map((choice) => ({ name: group.name, value: choice.name, priceDelta: choice.priceDelta })),
+  const chosen = groups.flatMap((group) =>
+    group.choices.filter((choice) => selections[group.id]?.includes(choice.id)).map((choice) => ({ group, choice })),
   );
+  const selectedOptions = chosen.map(({ group, choice }) => ({ name: group.name, value: choice.name, priceDelta: choice.priceDelta }));
   const requiredComplete = groups
     .filter((group) => group.required)
     .every((group) => (selections[group.id]?.length ?? 0) > 0);
   const optionTotal = selectedOptions.reduce((sum, option) => sum + option.priceDelta.amount, 0);
-  const canOrder = meal.offerStatus === "available" && Boolean(menuItem) && requiredComplete;
+  const canOrder = meal.offerStatus === "available" && requiredComplete;
   const changeSelection = (groupId: string, choiceId: string, multiple: boolean) =>
     setSelections((current) => ({
       ...current,
@@ -214,7 +198,7 @@ function MealDialog({
               <Link className={styles.fullDetailsLink} href={`/dishes/${meal.dishId}`}>View full details <ChevronRight size={14} aria-hidden="true" /></Link>
             ) : null}
 
-            {meal.offerStatus === "available" && menuItem ? (
+            {meal.offerStatus === "available" ? (
               <>
                 {groups.map((group) => (
                   <fieldset className={styles.modifier} key={group.id}>
@@ -271,21 +255,6 @@ function MealDialog({
                 <Button asChild><Link href={`/drops/${meal.mealDropId}`}>View pre-order</Link></Button>
               ) : meal.offerStatus === "unavailable" ? (
                 <Button disabled>Currently unavailable</Button>
-              ) : !menuItem ? (
-                <Button
-                  onClick={() => onAdd({
-                    id: meal.offerId,
-                    dishId: meal.dishId,
-                    offerId: meal.offerId,
-                    name: meal.name,
-                    imageUrl: meal.imageUrl,
-                    unitPrice: meal.price,
-                    quantity,
-                    selectedOptions: [],
-                  })}
-                >
-                  Add to order
-                </Button>
               ) : (
                 <Button
                   disabled={!canOrder}
@@ -298,6 +267,7 @@ function MealDialog({
                     unitPrice: meal.price,
                     quantity,
                     selectedOptions,
+                    optionIds: chosen.map(({ choice }) => choice.id),
                     ...(instructions.trim() ? { instructions: instructions.trim() } : {}),
                   })}
                 >

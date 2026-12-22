@@ -1,16 +1,14 @@
 import type { Metadata } from "next";
 import { ProfileScreen } from "@/features/account/profile-screen";
-import { repositories } from "@/lib/repositories";
+import { repositories, usesHttpApi } from "@/lib/repositories";
+import { requireRole } from "@/lib/session";
 
 export const metadata: Metadata = { title: "Profile" };
 
 export default async function ProfilePage() {
-  const [profileResult, ordersResult] = await Promise.all([
-    repositories.account.getProfile(),
-    repositories.commerce.getOrders(),
-  ]);
-
-  if (!profileResult.ok || !profileResult.data) throw new Error("Customer profile unavailable");
-  const activeOrder = ordersResult.ok ? (ordersResult.data.find((order) => order.fulfillmentStatus !== "delivered") ?? null) : null;
-  return <ProfileScreen profile={profileResult.data} activeOrder={activeOrder} />;
+  const user = await requireRole("customer", "vendor", "admin");
+  const ordersResult = await repositories.commerce.getOrders();
+  if (!ordersResult.ok) throw new Error(ordersResult.error.message);
+  const activeOrder = ordersResult.data.find((order) => order.fulfillmentStatus !== "delivered" && order.orderStatus !== "cancelled" && order.paymentStatus !== "failed") ?? null;
+  return <ProfileScreen user={user} activeOrder={activeOrder} previewMode={!usesHttpApi} />;
 }

@@ -1,7 +1,8 @@
 "use client";
 
 import { asAreaId, type AreaId } from "@mealhrs/domain";
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { applyMotionPreference, readMotionPreference } from "@/features/settings/motion-preference";
 
 export type ActiveArea = Readonly<{ id: AreaId; name: string; state: string }>;
 
@@ -10,10 +11,6 @@ type CustomerContextValue = Readonly<{
   availableAreas: readonly ActiveArea[];
   addPreviewArea: (area: ActiveArea) => void;
   setActiveArea: (area: ActiveArea) => void;
-  isSignedIn: boolean;
-  setSignedIn: (value: boolean) => void;
-  pendingIntent: string | null;
-  setPendingIntent: (path: string | null) => void;
   isVendorCustomerView: boolean;
   startVendorCustomerView: () => void;
 }>;
@@ -41,9 +38,9 @@ export function CustomerContextProvider({
   const [activeArea, setActiveAreaState] = useState(
     availableAreas.find((area) => area.id === initialAreaId) ?? availableAreas[0] ?? defaultArea,
   );
-  const [isSignedIn, setSignedIn] = useState(true);
-  const [pendingIntent, setPendingIntent] = useState<string | null>(null);
   const [isVendorCustomerView, setVendorCustomerView] = useState(initialIsVendorCustomerView);
+
+  useEffect(() => applyMotionPreference(readMotionPreference()), []);
 
   const startVendorCustomerView = useCallback(() => {
     if (typeof document !== "undefined") {
@@ -65,14 +62,10 @@ export function CustomerContextProvider({
       availableAreas,
       addPreviewArea,
       setActiveArea,
-      isSignedIn,
-      setSignedIn,
-      pendingIntent,
-      setPendingIntent,
       isVendorCustomerView,
       startVendorCustomerView,
     }),
-    [activeArea, availableAreas, addPreviewArea, isSignedIn, pendingIntent, setActiveArea, isVendorCustomerView, startVendorCustomerView],
+    [activeArea, availableAreas, addPreviewArea, setActiveArea, isVendorCustomerView, startVendorCustomerView],
   );
 
   return <CustomerContext.Provider value={value}>{children}</CustomerContext.Provider>;

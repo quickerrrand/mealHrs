@@ -1,15 +1,13 @@
 import { EarningsView } from "@/features/vendor/insights/vendor-insights";
-import { repositories } from "@/lib/repositories";
-import { notFound } from "next/navigation";
+import { loadVendorDashboard } from "@/features/vendor/vendor-data";
 
 export default async function EarningsPage() {
-  const result = await repositories.vendor.getDashboard();
-  if (!result.ok) notFound();
+  const data = await loadVendorDashboard();
   return (
     <EarningsView
-      earnings={result.data.earnings}
-      transactions={result.data.transactions}
-      payoutAccount={result.data.payoutAccount}
+      earnings={data.earnings}
+      transactions={data.transactions}
+      payoutAccount={data.payoutAccount}
     />
   );
 }

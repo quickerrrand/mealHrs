@@ -1,9 +1,7 @@
 import { VendorCustomersView } from "@/features/vendor/insights/vendor-customers-view";
-import { repositories } from "@/lib/repositories";
-import { notFound } from "next/navigation";
+import { loadVendorDashboard } from "@/features/vendor/vendor-data";
 
 export default async function VendorCustomersPage() {
-  const result = await repositories.vendor.getDashboard();
-  if (!result.ok) notFound();
-  return <VendorCustomersView customers={result.data.customers} />;
+  const data = await loadVendorDashboard();
+  return <VendorCustomersView customers={data.customers} />;
 }

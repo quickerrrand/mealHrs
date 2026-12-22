@@ -1,6 +1,6 @@
 "use client";
 
-import { Bell, Flame, ShieldCheck, ShoppingBag } from "lucide-react";
+import { Bell, Flame, ShoppingBag } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
@@ -8,14 +8,12 @@ import { CustomerNavigation } from "./customer-navigation";
 import { Logo } from "@/components/ui/logo";
 import { ShellLocationDialog } from "./location-dialog";
 import { useCartStore } from "@/features/cart/cart-store";
-import { useAdminActivity } from "@/lib/admin-activity-context";
 
 const immersivePaths = ["/discover", "/auth"];
 const contextualPrefixes = ["/checkout", "/auth", "/orders/confirmation", "/support/disputes", "/dishes/", "/drops/"];
 
-export function CustomerShell({ children }: Readonly<{ children: ReactNode }>) {
+export function CustomerShell({ children, checkoutPause = null }: Readonly<{ children: ReactNode; checkoutPause?: string | null }>) {
   const pathname = usePathname();
-  const { maintenanceBannerEnabled, emergencyKillSwitchEnabled, emergencyNotice } = useAdminActivity();
   const cartCount = useCartStore((state) => state.cart?.items.reduce((sum, item) => sum + item.quantity, 0) ?? 0);
   const immersive = immersivePaths.includes(pathname);
   const contextual = contextualPrefixes.some((prefix) => pathname.startsWith(prefix));
@@ -23,57 +21,13 @@ export function CustomerShell({ children }: Readonly<{ children: ReactNode }>) {
   const isAddresses = pathname === "/profile/addresses";
   const isSettings = pathname === "/profile/settings";
 
-  const renderBanner = () => {
-    if (emergencyKillSwitchEnabled) {
-      return (
-        <aside
-          role="alert"
-          style={{
-            background: "#991b1b",
-            color: "#fff",
-            padding: "8px 16px",
-            textAlign: "center",
-            fontSize: "0.74rem",
-            fontWeight: 500,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 8,
-            zIndex: 100,
-          }}
-        >
-          <Flame size={15} aria-hidden="true" />
-          <span>
-            <strong>Emergency platform pause:</strong> {emergencyNotice}
-          </span>
-        </aside>
-      );
-    }
-    if (maintenanceBannerEnabled) {
-      return (
-        <aside
-          role="status"
-          style={{
-            background: "var(--color-green-700)",
-            color: "#fff",
-            padding: "8px 16px",
-            textAlign: "center",
-            fontSize: "0.74rem",
-            fontWeight: 500,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 8,
-            zIndex: 100,
-          }}
-        >
-          <ShieldCheck size={15} aria-hidden="true" />
-          <span>MealHrs is currently performing planned maintenance. Orders and live discovery remain operational.</span>
-        </aside>
-      );
-    }
-    return null;
-  };
+  // Server platform status (GET /v1/platform/status), never client-side admin preview state.
+  const renderBanner = () => checkoutPause === null ? null : (
+    <aside role="status" style={{ background: "#991b1b", color: "#fff", padding: "8px 16px", textAlign: "center", fontSize: "0.74rem", fontWeight: 500, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, zIndex: 100 }}>
+      <Flame size={15} aria-hidden="true" />
+      <span><strong>Checkout is paused:</strong> {checkoutPause || "New orders are temporarily unavailable."}</span>
+    </aside>
+  );
 
   if (immersive) {
     return (
@@ -115,6 +69,13 @@ export function CustomerShell({ children }: Readonly<{ children: ReactNode }>) {
         </div>
       </header>
       <main id="main-content">{children}</main>
+      <footer className="site-footer">
+        <nav aria-label="Legal">
+          <Link href="/legal/privacy">Privacy</Link>
+          <Link href="/legal/terms">Terms</Link>
+          <Link href="/legal/refunds">Refunds and cancellations</Link>
+        </nav>
+      </footer>
       {!contextual ? <CustomerNavigation compact /> : null}
     </>
   );
