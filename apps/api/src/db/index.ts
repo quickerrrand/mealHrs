@@ -14,10 +14,13 @@ let underlyingPglite: PGlite | null = null;
 export function getDb() {
   if (cachedDb) return cachedDb;
 
-  // Tests always use in-memory PGlite, whatever DATABASE_URL says (H-10).
-  if (env.DATABASE_URL && env.NODE_ENV !== "test") {
+  // Tests use in-memory PGlite, whatever DATABASE_URL says (H-10), unless a dedicated
+  // TEST_DATABASE_URL is given to exercise real Postgres locking (run with --no-file-parallelism).
+  const testUrl = env.NODE_ENV === "test" ? process.env.TEST_DATABASE_URL : undefined;
+  const url = testUrl ?? (env.NODE_ENV !== "test" ? env.DATABASE_URL : undefined);
+  if (url) {
     const pool = new Pool({
-      connectionString: env.DATABASE_URL,
+      connectionString: url,
       max: 10,
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 5_000,
