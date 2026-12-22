@@ -5,6 +5,7 @@ import { encryptAccountNumber } from "../services/crypto";
 import { recomputeVendorRating } from "../services/reviews";
 import {
   getDb,
+  rowsOf,
   orderItemsTable,
   platformFlagsTable,
   usersTable,
@@ -60,7 +61,7 @@ export async function seedDatabase() {
   const tables = await db.execute(
     sql`SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'schema_migrations'`,
   );
-  const rows: { tablename: string }[] = tables.rows;
+  const rows = rowsOf<{ tablename: string }>(tables);
   if (rows.length > 0) {
     await db.execute(sql.raw(`TRUNCATE TABLE ${rows.map((r) => `"${r.tablename}"`).join(", ")} CASCADE`));
   }

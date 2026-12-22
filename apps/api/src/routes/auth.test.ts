@@ -4,6 +4,9 @@ import { eq } from "drizzle-orm";
 import { buildServer } from "../server";
 import { seedDatabase } from "../db/seed";
 import { getDb, otpCodesTable, usersTable } from "../db/index";
+import { one } from "../services/errors";
+import type { ApiError, MeResponse, OtpRequestResponse, OtpVerifyResponse } from "@mealhrs/contracts";
+import { present } from "../test-helpers";
 import { OTP_MAX_ATTEMPTS, OTP_TTL_MS } from "./auth";
 
 const ORIGINAL_ENV = { ...process.env };
@@ -48,21 +51,21 @@ describe("phone OTP auth", () => {
     const phone = nextPhone();
     const req = await request(phone);
     expect(req.statusCode).toBe(202);
-    const { devCode } = req.json();
+    const devCode = present(req.json<OtpRequestResponse>().devCode);
     expect(devCode).toMatch(/^\d{6}$/);
 
     const stored = await getDb().select().from(otpCodesTable).where(eq(otpCodesTable.phone, phone));
     expect(stored).toHaveLength(1);
-    expect(stored[0].codeHash).not.toContain(devCode);
+    expect(one(stored).codeHash).not.toContain(devCode);
 
     const res = await verify(phone, devCode, "Ada Obi");
     expect(res.statusCode).toBe(200);
-    const body = res.json();
+    const body = res.json<OtpVerifyResponse>();
     expect(body.user).toMatchObject({ role: "customer", name: "Ada Obi", phone, vendorId: null });
     expect(res.headers["set-cookie"]).toMatch(/^mh_session=.+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+$/);
 
     const me = await app.inject({ url: "/v1/auth/me", headers: { authorization: `Bearer ${body.sessionToken}` } });
-    expect(me.json().user.phone).toBe(phone);
+    expect(me.json<MeResponse>().user.phone).toBe(phone);
 
     // Codes are single use.
     expect((await verify(phone, devCode)).statusCode).toBe(400);
@@ -78,12 +81,12 @@ describe("phone OTP auth", () => {
   it("rejects malformed phones with the contract error shape", async () => {
     const res = await request("0803 123 4567");
     expect(res.statusCode).toBe(400);
-    expect(res.json().error.code).toBe("validation_failed");
+    expect(res.json<ApiError>().error.code).toBe("validation_failed");
   });
 
   it("burns the code after 5 wrong attempts", async () => {
     const phone = nextPhone();
-    const { devCode } = (await request(phone)).json();
+    const devCode = present((await request(phone)).json<OtpRequestResponse>().devCode);
     const wrong = devCode === "000000" ? "111111" : "000000";
     for (let i = 0; i < OTP_MAX_ATTEMPTS; i += 1) {
       expect((await verify(phone, wrong)).statusCode).toBe(400);
@@ -93,7 +96,7 @@ describe("phone OTP auth", () => {
 
   it("rejects an expired code", async () => {
     const phone = nextPhone();
-    const { devCode } = (await request(phone)).json();
+    const devCode = present((await request(phone)).json<OtpRequestResponse>().devCode);
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.now() + OTP_TTL_MS + 1000);
     try {
@@ -108,7 +111,7 @@ describe("phone OTP auth", () => {
     for (let i = 0; i < 3; i += 1) expect((await request(phone)).statusCode).toBe(202);
     const limited = await request(phone);
     expect(limited.statusCode).toBe(429);
-    expect(limited.json().error.code).toBe("rate_limited");
+    expect(limited.json<ApiError>().error.code).toBe("rate_limited");
   });
 
   it("limits OTP requests per IP", async () => {
@@ -120,14 +123,14 @@ describe("phone OTP auth", () => {
 
   it("gives ADMIN_PHONES the admin role", async () => {
     const phone = "+2348000000099";
-    const { devCode } = (await request(phone)).json();
-    expect((await verify(phone, devCode)).json().user.role).toBe("admin");
+    const devCode = present((await request(phone)).json<OtpRequestResponse>().devCode);
+    expect((await verify(phone, devCode)).json<OtpVerifyResponse>().user.role).toBe("admin");
   });
 
   it("refuses restricted accounts", async () => {
     const restricted = await getDb().select().from(usersTable).where(eq(usersTable.id, "customer-adaeze"));
-    const phone: string = restricted[0].phone;
-    const { devCode } = (await request(phone)).json();
+    const phone = present(one(restricted).phone);
+    const devCode = present((await request(phone)).json<OtpRequestResponse>().devCode);
     expect((await verify(phone, devCode)).statusCode).toBe(403);
   });
 
@@ -136,13 +139,13 @@ describe("phone OTP auth", () => {
     app = await build({ AUTH_DEV_CODES: "0", SMS_PROVIDER: "none" });
     const res = await request(nextPhone());
     expect(res.statusCode).toBe(503);
-    expect(res.json().error.code).toBe("sign_in_unavailable");
+    expect(res.json<ApiError>().error.code).toBe("sign_in_unavailable");
   });
 
   it("sends the code through Termii and does not echo it", async () => {
     await app.close();
     app = await build({ SMS_PROVIDER: "termii", TERMII_API_KEY: "test-key", TERMII_SENDER_ID: "MealHrs" });
-    const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response("{}", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
 
     const phone = nextPhone();
@@ -150,10 +153,10 @@ describe("phone OTP auth", () => {
     expect(res.statusCode).toBe(202);
     expect(res.json()).toEqual({ sent: true });
 
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const [url, init] = present(fetchMock.mock.calls[0]);
     expect(url).toBe("https://api.ng.termii.com/api/sms/send");
-    expect(typeof init.body).toBe("string");
-    const sent = JSON.parse(init.body as string);
+    expect(typeof init?.body).toBe("string");
+    const sent = JSON.parse(typeof init?.body === "string" ? init.body : "") as { sms: string };
     expect(sent).toMatchObject({ api_key: "test-key", to: phone.slice(1), from: "MealHrs", type: "plain", channel: "generic" });
     const code = /(\d{6})/.exec(sent.sms)?.[1] ?? "";
     expect((await verify(phone, code)).statusCode).toBe(200);
@@ -165,6 +168,6 @@ describe("phone OTP auth", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("nope", { status: 500 })));
     const res = await request(nextPhone());
     expect(res.statusCode).toBe(503);
-    expect(res.json().error.code).toBe("sign_in_unavailable");
+    expect(res.json<ApiError>().error.code).toBe("sign_in_unavailable");
   });
 });

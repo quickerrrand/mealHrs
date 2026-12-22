@@ -1,7 +1,7 @@
 import "dotenv/config";
 import { pathToFileURL } from "node:url";
 import { env } from "./env";
-import { getDb } from "./db/index";
+import { getUnderlyingPool } from "./db/index";
 import { reportError } from "./observability";
 import { expirePendingCheckouts, timeoutUnacceptedOrders } from "./services/expiry";
 import { runDailyReconcile } from "./services/reconcile";
@@ -51,7 +51,7 @@ async function main() {
     });
   }
   // Finish the in-flight tick (above), then close the pool so Postgres sees a clean disconnect.
-  await getDb().$client.end();
+  await getUnderlyingPool()?.end();
   console.log(JSON.stringify({ level: "info", msg: "worker stopped" }));
 }
 

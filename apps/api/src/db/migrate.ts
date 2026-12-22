@@ -1,6 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { getDb, getUnderlyingPglite } from "./index";
+import { getDb, getUnderlyingPglite, getUnderlyingPool } from "./index";
 import { encryptLegacyBankDetails } from "../services/crypto";
 
 const MIGRATIONS_DIR = fileURLToPath(new URL("./migrations/", import.meta.url));
@@ -14,11 +14,13 @@ interface SqlClient {
 }
 
 async function withClient<T>(run: (client: SqlClient, exec: (text: string) => Promise<unknown>) => Promise<T>): Promise<T> {
-  const db = getDb();
+  getDb(); // initialises whichever driver is configured
   const pglite = getUnderlyingPglite();
   if (pglite) return run(pglite, (text) => pglite.exec(text));
-  // drizzle node-postgres exposes the Pool as $client; a simple (param-less) query may hold many statements.
-  const client = await db.$client.connect();
+  const pool = getUnderlyingPool();
+  if (!pool) throw new Error("No database driver initialised.");
+  // A simple (param-less) query may hold many statements.
+  const client = await pool.connect();
   try {
     return await run(client, (text) => client.query(text));
   } finally {

@@ -5,7 +5,9 @@ import { and, eq, sql } from "drizzle-orm";
 import { buildServer } from "./server";
 import { seedDatabase } from "./db/seed";
 import { loadEnv } from "./env";
-import { authHeaderFor } from "./test-helpers";
+import type { ApiError, CheckoutResponse, NotificationsResponse, PaymentStatusResponse, PayoutBatchResponse, PayoutBatchesResponse, PayoutLinesResponse, RefundResponse, VendorBalance } from "@mealhrs/contracts";
+import { authHeaderFor, present } from "./test-helpers";
+import { one } from "./services/errors";
 import {
   getDb,
   ledgerEntriesTable,
@@ -24,7 +26,7 @@ import { notifyFromOutbox } from "./services/notifications";
 import { runWorkerTick } from "./worker";
 
 const ENV = { PAYMENTS_MODE: "simulator", PAYSTACK_SECRET_KEY: "test_secret_only_for_tests" };
-type Json = Record<string, any>;
+type Body = Record<string, unknown>;
 type OrderRow = typeof ordersTable.$inferSelect;
 
 describe("worker jobs, refunds guard, notifications and payouts (EG-1, EG-8, EG-9, EG-16)", () => {
@@ -56,10 +58,10 @@ describe("worker jobs, refunds guard, notifications and payouts (EG-1, EG-8, EG-
   });
 
   const db = () => getDb();
-  const post = async (url: string, payload: unknown, user?: string) =>
-    app.inject({ method: "POST", url, payload: payload as Json, headers: user ? await authHeaderFor(user) : {} });
+  const post = async (url: string, payload: object, user?: string) =>
+    app.inject({ method: "POST", url, payload, headers: user ? await authHeaderFor(user) : {} });
   const get = async (url: string, user?: string) => app.inject({ method: "GET", url, headers: user ? await authHeaderFor(user) : {} });
-  const place = async (over: Json = {}) => {
+  const place = async (over: Body = {}) => {
     const res = await post(
       "/v1/orders/checkout",
       {
@@ -75,25 +77,25 @@ describe("worker jobs, refunds guard, notifications and payouts (EG-1, EG-8, EG-
       "customer-teni",
     );
     expect(res.statusCode, res.body).toBe(201);
-    return res.json<Json>();
+    return res.json<CheckoutResponse>();
   };
   const placeDrop = (quantity: number) =>
     place({ orderingMode: "meal_drop", mealDropId: "drop-amaka-sunday", items: [{ offerId: "offer-dish-jollof-chicken", quantity }] });
-  const order = async (id: string): Promise<OrderRow> => (await db().select().from(ordersTable).where(eq(ordersTable.id, id)))[0];
-  const portions = async () => (await db().select().from(mealDropsTable).where(eq(mealDropsTable.id, "drop-amaka-sunday")))[0].portionsReserved as number;
+  const order = async (id: string): Promise<OrderRow> => one(await db().select().from(ordersTable).where(eq(ordersTable.id, id)));
+  const portions = async () => one(await db().select().from(mealDropsTable).where(eq(mealDropsTable.id, "drop-amaka-sunday"))).portionsReserved;
   const age = (id: string, column: "created_at" | "updated_at", minutes: number) =>
     db().execute(sql`update orders set ${sql.raw(column)} = ${sql.raw(column)} - make_interval(mins => ${minutes}) where id = ${id}`);
   const paySim = (reference: string) => post(`/v1/payments/simulator/${reference}/complete`, { outcome: "success" }, "customer-teni");
   const move = (id: string, event: string) => post(`/v1/vendor/orders/${id}/transition`, { event }, "vendor-owner-amaka");
 
   /** Stubs Paystack: initialize, verify, refund list and refund create; records every call. */
-  const stubPaystack = (opts: { verify?: Json | Error; refunds?: Json[]; createdRefund?: Json } = {}) => {
-    const calls: { method: string; url: string; body: Json | null }[] = [];
+  const stubPaystack = (opts: { verify?: Body | Error; refunds?: Body[]; createdRefund?: Body } = {}) => {
+    const calls: { method: string; url: string; body: unknown }[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init?: RequestInit) => {
         const method = init?.method ?? "GET";
-        calls.push({ method, url, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
+        calls.push({ method, url, body: typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : null });
         let data: unknown;
         if (url.includes("/transaction/initialize")) data = { authorization_url: "https://checkout.paystack.com/x" };
         else if (url.includes("/transaction/verify/")) {
@@ -125,7 +127,7 @@ describe("worker jobs, refunds guard, notifications and payouts (EG-1, EG-8, EG-
     expect(await order(stale.order.id)).toMatchObject({ paymentStatus: "failed", orderStatus: "cancelled" });
     expect((await order(fresh.order.id)).paymentStatus).toBe("pending");
     // A late success cannot resurrect it.
-    expect((await paySim(stale.payment.reference)).json().paymentStatus).toBe("failed");
+    expect((await paySim(stale.payment.reference)).json<PaymentStatusResponse>().paymentStatus).toBe("failed");
   });
 
   it("verifies with Paystack before expiring: adopts a late payment, expires an abandoned one, skips when unreachable", async () => {
@@ -171,7 +173,7 @@ describe("worker jobs, refunds guard, notifications and payouts (EG-1, EG-8, EG-
     const refunds = await db().select().from(refundsTable).where(eq(refundsTable.orderId, placed.order.id));
     expect(refunds).toHaveLength(1);
     const notes = await db().select().from(notificationsTable).where(eq(notificationsTable.orderId, placed.order.id));
-    expect(notes.map((n: Json) => n.title).sort()).toEqual([
+    expect(notes.map((n) => n.title).sort()).toEqual([
       `New paid order ${placed.order.reference}`,
       `Order ${placed.order.reference} was not accepted`,
       `Refund for ${placed.order.reference} processed`,
@@ -195,7 +197,7 @@ describe("worker jobs, refunds guard, notifications and payouts (EG-1, EG-8, EG-
     return { placed, row };
   };
   const adminRefund = (orderId: string) => post(`/v1/admin/orders/${orderId}/refund`, { reason: "Wrong order", idempotencyKey: randomUUID() }, "admin-nneka");
-  const refundRow = async (orderId: string) => (await db().select().from(refundsTable).where(eq(refundsTable.orderId, orderId)))[0];
+  const refundRow = async (orderId: string) => one(await db().select().from(refundsTable).where(eq(refundsTable.orderId, orderId)));
 
   it("adopts an existing Paystack refund instead of submitting a duplicate", async () => {
     const { placed, row } = await paystackPaidOrder();
@@ -218,7 +220,7 @@ describe("worker jobs, refunds guard, notifications and payouts (EG-1, EG-8, EG-
       verify: { id: 4343, status: "success", amount: row.totalKobo, currency: "NGN", reference: placed.payment.reference },
       refunds: [{ id: 888, amount: 1, status: "processed", merchant_note: "" }, { id: 889, amount: row.totalKobo, status: "processed" }],
     });
-    expect((await adminRefund(placed.order.id)).json().refund.status).toBe("processed");
+    expect((await adminRefund(placed.order.id)).json<RefundResponse>().refund.status).toBe("processed");
     expect((await refundRow(placed.order.id)).providerRefundId).toBe("889");
     expect((await order(placed.order.id)).paymentStatus).toBe("refunded");
   });
@@ -244,7 +246,7 @@ describe("worker jobs, refunds guard, notifications and payouts (EG-1, EG-8, EG-
     await paySim(placed.payment.reference);
     await processOutbox();
     await processOutbox();
-    const [paidRow] = await db().select().from(outboxTable).where(eq(outboxTable.dedupeKey, `order.paid:${placed.order.id}`));
+    const paidRow = one(await db().select().from(outboxTable).where(eq(outboxTable.dedupeKey, `order.paid:${placed.order.id}`)));
     expect(await notifyFromOutbox(paidRow)).toBe(0); // a retry of the same event creates nothing
 
     const forVendor = await db()
@@ -257,15 +259,15 @@ describe("worker jobs, refunds guard, notifications and payouts (EG-1, EG-8, EG-
     expect((await move(placed.order.id, "accept")).statusCode).toBe(200);
     await processOutbox();
     expect((await get("/v1/notifications")).statusCode).toBe(401);
-    const mine = (await get("/v1/notifications", "customer-teni")).json<Json>();
-    const accepted = mine.items.find((n: Json) => n.orderId === placed.order.id);
+    const mine = (await get("/v1/notifications", "customer-teni")).json<NotificationsResponse>();
+    const accepted = present(mine.items.find((n) => n.orderId === placed.order.id));
     expect(accepted).toMatchObject({ kind: "order_update", title: `Order ${placed.order.reference} accepted`, readAt: null });
-    expect(mine.items.every((n: Json) => n.kind !== "order_paid")).toBe(true);
+    expect(mine.items.every((n) => n.kind !== "order_paid")).toBe(true);
 
     expect((await post(`/v1/notifications/${accepted.id}/read`, {}, "customer-chidera")).statusCode).toBe(404);
     expect((await post(`/v1/notifications/${accepted.id}/read`, {}, "customer-teni")).statusCode).toBe(204);
-    const after = (await get("/v1/notifications", "customer-teni")).json<Json>();
-    expect(after.items.find((n: Json) => n.id === accepted.id).readAt).not.toBeNull();
+    const after = (await get("/v1/notifications", "customer-teni")).json<NotificationsResponse>();
+    expect(present(after.items.find((n) => n.id === accepted.id)).readAt).not.toBeNull();
   });
 
   /* ------------------------- Reconciliation runs (EG-1) ------------------------- */
@@ -307,7 +309,7 @@ describe("worker jobs, refunds guard, notifications and payouts (EG-1, EG-8, EG-
       await post("/v1/admin/payout-batches/x/execute", {}, "admin-nneka"),
     ]) {
       expect(res.statusCode).toBe(403);
-      expect(res.json().error.code).toBe("feature_disabled");
+      expect(res.json<ApiError>().error.code).toBe("feature_disabled");
     }
     expect((await get("/v1/vendor/balance", "customer-teni")).statusCode).toBe(403);
     expect((await get("/v1/vendor/balance")).statusCode).toBe(401);
@@ -319,10 +321,10 @@ describe("worker jobs, refunds guard, notifications and payouts (EG-1, EG-8, EG-
     await paySim(placed.payment.reference);
     const row = await order(placed.order.id);
     const ledger = await db().select().from(ledgerEntriesTable).where(eq(ledgerEntriesTable.orderId, row.id));
-    const amount = (account: string) => ledger.find((e: Json) => e.account === account)?.amountKobo;
+    const amount = (account: string) => ledger.find((e) => e.account === account)?.amountKobo;
     expect(amount("platform_commission")).toBe(row.subtotalKobo / 10);
     expect(amount("vendor_payable")).toBe(row.subtotalKobo - row.subtotalKobo / 10);
-    const net = ledger.reduce((s: number, e: Json) => s + (e.direction === "debit" ? e.amountKobo : -e.amountKobo), 0);
+    const net = ledger.reduce((s, e) => s + (e.direction === "debit" ? e.amountKobo : -e.amountKobo), 0);
     expect(net).toBe(0);
   });
 
@@ -331,39 +333,39 @@ describe("worker jobs, refunds guard, notifications and payouts (EG-1, EG-8, EG-
     const placed = await place({ tipKobo: 20_000 });
     await paySim(placed.payment.reference);
     const row = await order(placed.order.id);
-    const before = (await get("/v1/vendor/balance", "vendor-owner-amaka")).json<Json>();
+    const before = (await get("/v1/vendor/balance", "vendor-owner-amaka")).json<VendorBalance>();
     expect(before.currency).toBe("NGN");
     expect(before.pendingKobo).toBeGreaterThanOrEqual(row.subtotalKobo + row.tipKobo);
 
     for (const event of ["accept", "start_preparing", "mark_ready", "dispatch", "complete"]) {
       expect((await move(placed.order.id, event)).statusCode).toBe(200);
     }
-    const delivered = (await get("/v1/vendor/balance", "vendor-owner-amaka")).json<Json>();
+    const delivered = (await get("/v1/vendor/balance", "vendor-owner-amaka")).json<VendorBalance>();
     expect(delivered.availableKobo).toBe(before.availableKobo + row.subtotalKobo + row.tipKobo);
     expect(delivered.pendingKobo).toBe(before.pendingKobo - row.subtotalKobo - row.tipKobo);
 
     const key = randomUUID();
     const first = await post("/v1/admin/payout-batches", { idempotencyKey: key }, "admin-nneka");
     expect(first.statusCode).toBe(201);
-    const batch = first.json().batch as Json;
+    const batch = first.json<PayoutBatchResponse>().batch;
     expect(batch.status).toBe("draft");
-    expect(batch.lines.find((l: Json) => l.vendorId === "vendor-amaka")).toMatchObject({ amountKobo: delivered.availableKobo, status: "draft" });
+    expect(batch.lines.find((l) => l.vendorId === "vendor-amaka")).toMatchObject({ amountKobo: delivered.availableKobo, status: "draft" });
 
     const replay = await post("/v1/admin/payout-batches", { idempotencyKey: key }, "admin-nneka");
     expect(replay.statusCode).toBe(200);
-    expect(replay.json().batch.id).toBe(batch.id);
+    expect(replay.json<PayoutBatchResponse>().batch.id).toBe(batch.id);
     const next = await post("/v1/admin/payout-batches", { idempotencyKey: randomUUID() }, "admin-nneka");
-    expect(next.json().batch.lines).toEqual([]); // nothing is batched twice
-    expect((await get("/v1/vendor/balance", "vendor-owner-amaka")).json().availableKobo).toBe(0);
+    expect(next.json<PayoutBatchResponse>().batch.lines).toEqual([]); // nothing is batched twice
+    expect((await get("/v1/vendor/balance", "vendor-owner-amaka")).json<VendorBalance>().availableKobo).toBe(0);
 
-    const lines = (await get("/v1/vendor/payouts", "vendor-owner-amaka")).json<Json>();
-    expect(lines.items.map((l: Json) => l.batchId)).toEqual([batch.id]);
-    expect((await get("/v1/admin/payout-batches", "admin-nneka")).json().items).toHaveLength(2);
+    const lines = (await get("/v1/vendor/payouts", "vendor-owner-amaka")).json<PayoutLinesResponse>();
+    expect(lines.items.map((l) => l.batchId)).toEqual([batch.id]);
+    expect((await get("/v1/admin/payout-batches", "admin-nneka")).json<PayoutBatchesResponse>().items).toHaveLength(2);
     expect((await post("/v1/admin/payout-batches", { idempotencyKey: randomUUID() }, "vendor-owner-amaka")).statusCode).toBe(403);
 
     const execute = await post(`/v1/admin/payout-batches/${batch.id}/execute`, {}, "admin-nneka");
     expect(execute.statusCode).toBe(403);
-    expect(execute.json().error).toMatchObject({
+    expect(execute.json<ApiError>().error).toMatchObject({
       code: "feature_disabled",
       message: "Payout execution is not available until the settlement model is approved",
     });

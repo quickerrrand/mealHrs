@@ -2,10 +2,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import fastify, { type FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import { seedDatabase } from "../db/seed";
-import { getDb, sessionsTable } from "../db/index";
+import { getDb, rowsOf, sessionsTable } from "../db/index";
 import { runMigrations } from "../db/migrate";
 import { createSession, registerAuth, requireUser, revokeSession } from "./auth";
+import type { ApiError, AuthUser } from "@mealhrs/contracts";
 import { authHeaderFor } from "../test-helpers";
+
+type WhoAmI = { user: AuthUser | null };
 
 describe("auth plugin", () => {
   let app: FastifyInstance;
@@ -32,7 +35,7 @@ describe("auth plugin", () => {
 
   it("resolves the user from a bearer token, including vendorId", async () => {
     const res = await app.inject({ url: "/whoami", headers: await authHeaderFor("vendor-owner-amaka") });
-    expect(res.json().user).toEqual({
+    expect(res.json<WhoAmI>().user).toEqual({
       id: "vendor-owner-amaka",
       role: "vendor",
       vendorId: "vendor-amaka",
@@ -44,7 +47,7 @@ describe("auth plugin", () => {
   it("resolves the user from the mh_session cookie", async () => {
     const { token } = await createSession("customer-teni");
     const res = await app.inject({ url: "/whoami", headers: { cookie: `theme=dark; mh_session=${encodeURIComponent(token)}` } });
-    expect(res.json().user).toMatchObject({ id: "customer-teni", role: "customer", vendorId: null });
+    expect(res.json<WhoAmI>().user).toMatchObject({ id: "customer-teni", role: "customer", vendorId: null });
   });
 
   it("stores only a hash of the token", async () => {
@@ -60,26 +63,26 @@ describe("auth plugin", () => {
       .update(sessionsTable)
       .set({ expiresAt: new Date(Date.now() - 1000) })
       .where(eq(sessionsTable.userId, "customer-teni"));
-    expect((await app.inject({ url: "/whoami", headers: { authorization: `Bearer ${token}` } })).json().user).toBeNull();
+    expect((await app.inject({ url: "/whoami", headers: { authorization: `Bearer ${token}` } })).json<WhoAmI>().user).toBeNull();
 
     const fresh = await createSession("customer-teni");
     await revokeSession(fresh.token);
-    expect((await app.inject({ url: "/whoami", headers: { authorization: `Bearer ${fresh.token}` } })).json().user).toBeNull();
+    expect((await app.inject({ url: "/whoami", headers: { authorization: `Bearer ${fresh.token}` } })).json<WhoAmI>().user).toBeNull();
   });
 
   it("ignores sessions of restricted users", async () => {
     const res = await app.inject({ url: "/whoami", headers: await authHeaderFor("customer-adaeze") });
-    expect(res.json().user).toBeNull();
+    expect(res.json<WhoAmI>().user).toBeNull();
   });
 
   it("requireUser returns 401 when signed out and 403 for the wrong role", async () => {
     const anon = await app.inject({ url: "/vendor-only" });
     expect(anon.statusCode).toBe(401);
-    expect(anon.json().error.code).toBe("unauthenticated");
+    expect(anon.json<ApiError>().error.code).toBe("unauthenticated");
 
     const customer = await app.inject({ url: "/vendor-only", headers: await authHeaderFor("customer-teni") });
     expect(customer.statusCode).toBe(403);
-    expect(customer.json().error.code).toBe("forbidden");
+    expect(customer.json<ApiError>().error.code).toBe("forbidden");
 
     const vendor = await app.inject({ url: "/vendor-only", headers: await authHeaderFor("vendor-owner-amaka") });
     expect(vendor.statusCode).toBe(200);
@@ -92,7 +95,7 @@ describe("auth plugin", () => {
   it("migrations are idempotent and recorded", async () => {
     expect(await runMigrations()).toEqual([]);
     const result = await getDb().execute("SELECT name FROM schema_migrations ORDER BY name");
-    const names = (result.rows as { name: string }[]).map((r) => r.name);
+    const names = rowsOf<{ name: string }>(result).map((r) => r.name);
     expect(names).toEqual(expect.arrayContaining(["0000_baseline.sql", "0001_sessions.sql"]));
   });
 });

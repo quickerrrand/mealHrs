@@ -3,10 +3,11 @@ import type { FastifyInstance } from "fastify";
 import { sql } from "drizzle-orm";
 import { buildServer } from "./server";
 import { assertSeedAllowed, seedDatabase } from "./db/seed";
-import { auditLogsTable, getDb } from "./db/index";
+import { auditLogsTable, getDb, rowsOf } from "./db/index";
 import { parseEnv } from "./env";
 import { isCheckoutFrozen } from "./platform-state";
 import { maskAccountNumber, maskEmail, maskPhone, topAreaName } from "./routes/admin";
+import type { ApiError } from "@mealhrs/contracts";
 import { authHeaderFor } from "./test-helpers";
 
 const ORIGINAL_ENV = { ...process.env };
@@ -118,7 +119,7 @@ describe("platform server hardening", () => {
       payload: "{not json",
     });
     expect(badJson.statusCode).toBe(400);
-    expect(badJson.json().error.code).toBe("validation_failed");
+    expect(badJson.json<ApiError>().error.code).toBe("validation_failed");
 
     const boom = buildServer();
     boom.get("/boom", async () => {
@@ -162,7 +163,7 @@ describe("platform server hardening", () => {
       payload: { enabled: "yes" },
     });
     expect(res.statusCode).toBe(400);
-    expect(res.json().error.code).toBe("validation_failed");
+    expect(res.json<ApiError>().error.code).toBe("validation_failed");
   });
 
   it("audit_logs is append-only, but the dev seed can still TRUNCATE it (M-1)", async () => {
@@ -179,7 +180,7 @@ describe("platform server hardening", () => {
     await expect(db.execute(sql`INSERT INTO users (id, name, phone) VALUES ('x1', 'X', '0803 123 4567')`)).rejects.toThrow();
     await expect(db.execute(sql`INSERT INTO users (id, name, role) VALUES ('x2', 'X', 'superuser')`)).rejects.toThrow();
     await expect(db.execute(sql`INSERT INTO vendors (id, slug, name, handle, description, public_area, category, avatar_url, cover_url) VALUES ('v-new', 'v-new', 'New', '@new', 'd', 'Yaba, Lagos', 'c', '/a', '/c')`)).resolves.toBeDefined();
-    const [vendor] = (await db.execute(sql`SELECT verified, status, rating FROM vendors WHERE id = 'v-new'`)).rows;
-    expect(vendor).toEqual({ verified: false, status: "pending_review", rating: null });
+    const vendor = rowsOf(await db.execute(sql`SELECT verified, status, rating FROM vendors WHERE id = 'v-new'`));
+    expect(vendor).toEqual([{ verified: false, status: "pending_review", rating: null }]);
   });
 });

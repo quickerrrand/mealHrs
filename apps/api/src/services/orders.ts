@@ -180,6 +180,9 @@ export async function checkout(input: CheckoutInput, user: AuthUser): Promise<Ch
 
   const priced = await priceQuote(input);
   if (priced.quote.issues.length > 0) {
+    // A concurrent request with the same key may have just taken the last portions: replay it instead.
+    const raced = await existingCheckout(user.id, input.idempotencyKey);
+    if (raced) return raced;
     throw new ApiFailure("checkout_issues", "Some items in your order need attention.", priced.quote.issues);
   }
 

@@ -2,7 +2,21 @@ import { describe, expect, it, beforeAll, afterAll } from "vitest";
 import { buildServer } from "./server";
 import { seedDatabase } from "./db/seed";
 import type { FastifyInstance } from "fastify";
-import { authHeaderFor } from "./test-helpers";
+import type { CheckoutResponse, FeedItem, MealListing, Page } from "@mealhrs/contracts";
+import type {
+  AdminDashboardSnapshot,
+  Cart,
+  CustomerAddress,
+  CustomerProfile,
+  DeliveryEligibility,
+  Dish,
+  MealDrop,
+  MenuOffer,
+  Order,
+  Vendor,
+  VendorDashboardSnapshot,
+} from "@mealhrs/domain";
+import { authHeaderFor, present } from "./test-helpers";
 
 // Adapter function identical to apps/web/src/lib/http-repositories.ts
 function createHttpRepositories(baseUrl: string) {
@@ -28,36 +42,36 @@ function createHttpRepositories(baseUrl: string) {
   return {
     discovery: {
       getFeed: ({ mode, areaId }: { mode: string; areaId: string }) =>
-        fetchApi<any>(`/v1/discovery/feed?mode=${mode}&areaId=${areaId}`),
+        fetchApi<Page<FeedItem>>(`/v1/discovery/feed?mode=${mode}&areaId=${areaId}`),
       search: ({ query, areaId }: { query: string; areaId: string }) =>
-        fetchApi<any>(`/v1/discovery/search?query=${encodeURIComponent(query)}&areaId=${encodeURIComponent(areaId)}`),
-      getSavedPosts: () => fetchApi<any>(`/v1/discovery/saved-posts`),
-      getFollowedVendors: () => fetchApi<any>(`/v1/discovery/followed-vendors`),
+        fetchApi<{ vendors: Vendor[]; dishes: { dish: Dish }[] }>(`/v1/discovery/search?query=${encodeURIComponent(query)}&areaId=${encodeURIComponent(areaId)}`),
+      getSavedPosts: () => fetchApi<FeedItem[]>(`/v1/discovery/saved-posts`),
+      getFollowedVendors: () => fetchApi<Vendor[]>(`/v1/discovery/followed-vendors`),
     },
     catalog: {
-      listMeals: () => fetchApi<any>(`/v1/catalog/meals`),
-      getVendorBySlug: (slug: string) => fetchApi<any>(`/v1/catalog/vendors/${encodeURIComponent(slug)}`),
-      getVendorMenu: (vendorId: string) => fetchApi<any>(`/v1/catalog/vendors/${encodeURIComponent(vendorId)}/menu`),
-      getVendorMealDrops: (vendorId: string) => fetchApi<any>(`/v1/catalog/vendors/${encodeURIComponent(vendorId)}/meal-drops`),
+      listMeals: () => fetchApi<MealListing[]>(`/v1/catalog/meals`),
+      getVendorBySlug: (slug: string) => fetchApi<Vendor>(`/v1/catalog/vendors/${encodeURIComponent(slug)}`),
+      getVendorMenu: (vendorId: string) => fetchApi<{ dish: Dish; offer: MenuOffer }[]>(`/v1/catalog/vendors/${encodeURIComponent(vendorId)}/menu`),
+      getVendorMealDrops: (vendorId: string) => fetchApi<MealDrop[]>(`/v1/catalog/vendors/${encodeURIComponent(vendorId)}/meal-drops`),
     },
     delivery: {
-      getAreas: () => fetchApi<any>(`/v1/delivery/areas`),
+      getAreas: () => fetchApi<{ id: string; name: string; state: string }[]>(`/v1/delivery/areas`),
       checkEligibility: ({ vendorId, areaId }: { vendorId: string; areaId: string }) =>
-        fetchApi<any>(`/v1/delivery/eligibility?vendorId=${encodeURIComponent(vendorId)}&areaId=${encodeURIComponent(areaId)}`),
+        fetchApi<DeliveryEligibility>(`/v1/delivery/eligibility?vendorId=${encodeURIComponent(vendorId)}&areaId=${encodeURIComponent(areaId)}`),
     },
     commerce: {
-      getCart: () => fetchApi<any>(`/v1/cart`),
-      getOrders: () => fetchApi<any>(`/v1/orders`),
+      getCart: () => fetchApi<Cart>(`/v1/cart`),
+      getOrders: () => fetchApi<Order[]>(`/v1/orders`),
     },
     account: {
-      getProfile: () => fetchApi<any>(`/v1/account/profile`),
-      getAddresses: () => fetchApi<any>(`/v1/account/addresses`),
+      getProfile: () => fetchApi<CustomerProfile>(`/v1/account/profile`),
+      getAddresses: () => fetchApi<CustomerAddress[]>(`/v1/account/addresses`),
     },
     vendor: {
-      getDashboard: () => fetchApi<any>(`/v1/vendor/dashboard`),
+      getDashboard: () => fetchApi<VendorDashboardSnapshot>(`/v1/vendor/dashboard`),
     },
     admin: {
-      getDashboard: () => fetchApi<any>(`/v1/admin/dashboard`),
+      getDashboard: () => fetchApi<AdminDashboardSnapshot>(`/v1/admin/dashboard`),
     },
   };
 }
@@ -88,10 +102,10 @@ describe("Full-Stack End-to-End Live Integration Verification", () => {
     expect(feed.ok).toBe(true);
     if (feed.ok) {
       expect(feed.data.items.length).toBeGreaterThanOrEqual(1);
-      const first = feed.data.items[0];
+      const first = present(feed.data.items[0]);
       expect(first.vendor.name).toBe("Amaka's Kitchen");
       expect(first.vendor.slug).toBe("amakas-kitchen");
-      expect(first.dish.name).toContain("Jollof");
+      expect(first.dish?.name).toContain("Jollof");
     }
   });
 
@@ -105,8 +119,7 @@ describe("Full-Stack End-to-End Live Integration Verification", () => {
     });
     expect(eligibleRes.ok).toBe(true);
     if (eligibleRes.ok) {
-      expect(eligibleRes.data.status).toBe("eligible");
-      expect(eligibleRes.data.deliveryFee.amount).toBe(800);
+      expect(eligibleRes.data).toMatchObject({ status: "eligible", deliveryFee: { amount: 800 } });
     }
 
     // Ikeja zone is outside area for Amaka's Kitchen
@@ -126,13 +139,13 @@ describe("Full-Stack End-to-End Live Integration Verification", () => {
 
     const res = await fetch(`${serverUrl}/v1/admin/dashboard`, { headers: await authHeaderFor("admin-nneka") });
     expect(res.status).toBe(200);
-    const data = await res.json();
+    const data = (await res.json()) as AdminDashboardSnapshot;
     expect(data.access.name).toBe("Nneka Okafor");
     expect(data.access.role).toBe("super_admin");
     expect(data.deliveryZones.length).toBeGreaterThanOrEqual(6);
     expect(data.vendors.length).toBeGreaterThanOrEqual(6);
     // Computed from paid orders, never a hard-coded figure.
-    expect(data.finance.grossOrderValue.amount).toBeGreaterThanOrEqual(16_400);
+    expect(present(data.finance.grossOrderValue).amount).toBeGreaterThanOrEqual(16_400);
   });
 
   it("End-to-End: signed-in checkout over HTTP is priced by the server and listed only for its owner", async () => {
@@ -152,16 +165,16 @@ describe("Full-Stack End-to-End Live Integration Verification", () => {
       }),
     });
     expect(res.status).toBe(201);
-    const data = await res.json();
+    const data = (await res.json()) as CheckoutResponse;
     expect(data.order.reference).toMatch(/^MH-[A-Z2-9]{8}$/);
     expect(data.order.paymentStatus).toBe("pending");
     // 2 × ₦4,500 + ₦800 delivery + ₦300 service fee
     expect(data.order.total.amount).toBe(10100);
 
-    const mine = await (await fetch(`${serverUrl}/v1/orders`, { headers: auth })).json();
-    expect(mine.some((o: { reference: string }) => o.reference === data.order.reference)).toBe(true);
-    const other = await (await fetch(`${serverUrl}/v1/orders`, { headers: await authHeaderFor("customer-chidera") })).json();
-    expect(other.some((o: { reference: string }) => o.reference === data.order.reference)).toBe(false);
+    const mine = (await (await fetch(`${serverUrl}/v1/orders`, { headers: auth })).json()) as Order[];
+    expect(mine.some((o) => o.reference === data.order.reference)).toBe(true);
+    const other = (await (await fetch(`${serverUrl}/v1/orders`, { headers: await authHeaderFor("customer-chidera") })).json()) as Order[];
+    expect(other.some((o) => o.reference === data.order.reference)).toBe(false);
     expect((await fetch(`${serverUrl}/v1/orders`)).status).toBe(401);
   });
 });

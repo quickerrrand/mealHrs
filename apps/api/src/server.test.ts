@@ -2,7 +2,11 @@ import { describe, expect, it, beforeAll, afterAll } from "vitest";
 import { buildServer } from "./server";
 import { seedDatabase } from "./db/seed";
 import type { FastifyInstance } from "fastify";
-import { authHeaderFor } from "./test-helpers";
+import type { PlatformStatus } from "@mealhrs/contracts";
+import type { AdminDashboardSnapshot, Cart, CustomerAddress, CustomerProfile, DeliveryEligibility, Dish, MealDrop, MenuOffer, Vendor } from "@mealhrs/domain";
+import { authHeaderFor, present } from "./test-helpers";
+
+type Items = { items: unknown[] };
 
 describe("API End-to-End Endpoint Verification", () => {
   let app: FastifyInstance;
@@ -24,7 +28,7 @@ describe("API End-to-End Endpoint Verification", () => {
     });
 
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.body);
+    const body = res.json<{ status: string; service: string }>();
     expect(body.status).toBe("ok");
     expect(body.service).toBe("mealhrs-api");
   });
@@ -36,7 +40,7 @@ describe("API End-to-End Endpoint Verification", () => {
       url: "/v1/discovery/feed?mode=for_you",
     });
     expect(resForYou.statusCode).toBe(200);
-    const bodyForYou = JSON.parse(resForYou.body);
+    const bodyForYou = resForYou.json<Items>();
     expect(bodyForYou.items.length).toBeGreaterThanOrEqual(1);
 
     // Mode: following
@@ -45,7 +49,7 @@ describe("API End-to-End Endpoint Verification", () => {
       url: "/v1/discovery/feed?mode=following",
     });
     expect(resFollowing.statusCode).toBe(200);
-    const bodyFollowing = JSON.parse(resFollowing.body);
+    const bodyFollowing = resFollowing.json<Items>();
     expect(bodyFollowing.items.length).toBeLessThanOrEqual(2);
 
     // Mode: near_me in unsupported area
@@ -54,7 +58,7 @@ describe("API End-to-End Endpoint Verification", () => {
       url: "/v1/discovery/feed?mode=near_me&areaId=area-ikeja",
     });
     expect(resNearMe.statusCode).toBe(200);
-    expect(JSON.parse(resNearMe.body).items.length).toBe(0);
+    expect(resNearMe.json<Items>().items.length).toBe(0);
   });
 
   it("GET /v1/discovery/saved-posts & followed-vendors: only the signed-in user's own saves/follows", async () => {
@@ -67,9 +71,9 @@ describe("API End-to-End Endpoint Verification", () => {
     }
     const teni = await authHeaderFor("customer-teni");
     const saved = await app.inject({ method: "GET", url: "/v1/discovery/saved-posts", headers: teni });
-    expect(saved.json().map((item: { post: { id: string } }) => item.post.id)).toEqual(["post-vendor-mama-k"]);
+    expect(saved.json<{ post: { id: string } }[]>().map((item) => item.post.id)).toEqual(["post-vendor-mama-k"]);
     const followed = await app.inject({ method: "GET", url: "/v1/discovery/followed-vendors", headers: teni });
-    expect(followed.json().map((v: { id: string }) => v.id)).toEqual(["vendor-amaka"]);
+    expect(followed.json<Vendor[]>().map((v) => v.id)).toEqual(["vendor-amaka"]);
   });
 
   it("GET /v1/discovery/search: searches across vendors and menu dishes", async () => {
@@ -79,9 +83,9 @@ describe("API End-to-End Endpoint Verification", () => {
     });
 
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.body);
+    const body = res.json<{ dishes: { dish: Dish }[] }>();
     expect(body.dishes.length).toBeGreaterThanOrEqual(1);
-    expect(body.dishes[0].dish.name).toContain("Jollof");
+    expect(body.dishes[0]?.dish.name).toContain("Jollof");
   });
 
   it("GET /v1/catalog/meals: lists all meals and offers across nationwide kitchens", async () => {
@@ -91,10 +95,10 @@ describe("API End-to-End Endpoint Verification", () => {
     });
 
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.body);
+    const body = res.json<{ dish: Dish; offer: MenuOffer }[]>();
     expect(body.length).toBeGreaterThanOrEqual(1);
-    expect(body[0].dish).toBeDefined();
-    expect(body[0].offer).toBeDefined();
+    expect(body[0]?.dish).toBeDefined();
+    expect(body[0]?.offer).toBeDefined();
   });
 
   it("GET /v1/catalog/vendors/:slug: returns vendor profile or 404 if not found", async () => {
@@ -103,7 +107,7 @@ describe("API End-to-End Endpoint Verification", () => {
       url: "/v1/catalog/vendors/amakas-kitchen",
     });
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.body);
+    const body = res.json<Vendor>();
     expect(body.slug).toBe("amakas-kitchen");
     expect(body.verified).toBe(true);
 
@@ -120,7 +124,7 @@ describe("API End-to-End Endpoint Verification", () => {
       url: "/v1/catalog/vendors/vendor-amaka/menu",
     });
     expect(menuRes.statusCode).toBe(200);
-    const menu = JSON.parse(menuRes.body);
+    const menu = menuRes.json<{ dish: Dish; offer: MenuOffer }[]>();
     expect(menu.length).toBeGreaterThanOrEqual(1);
 
     const dropsRes = await app.inject({
@@ -128,7 +132,7 @@ describe("API End-to-End Endpoint Verification", () => {
       url: "/v1/catalog/vendors/vendor-amaka/meal-drops",
     });
     expect(dropsRes.statusCode).toBe(200);
-    const drops = JSON.parse(dropsRes.body);
+    const drops = dropsRes.json<MealDrop[]>();
     expect(drops.length).toBeGreaterThanOrEqual(1);
   });
 
@@ -138,7 +142,7 @@ describe("API End-to-End Endpoint Verification", () => {
       url: "/v1/catalog/dishes/dish-jollof-chicken",
     });
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.body);
+    const body = res.json<{ dish: Dish }>();
     expect(body.dish.name).toContain("Jollof");
 
     const notFound = await app.inject({
@@ -154,7 +158,7 @@ describe("API End-to-End Endpoint Verification", () => {
       url: "/v1/catalog/offers/offer-dish-jollof-chicken",
     });
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.body);
+    const body = res.json<MenuOffer>();
     expect(body.dishId).toBe("dish-jollof-chicken");
 
     const notFound = await app.inject({
@@ -170,7 +174,7 @@ describe("API End-to-End Endpoint Verification", () => {
       url: "/v1/catalog/meal-drops/drop-amaka-sunday",
     });
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.body);
+    const body = res.json<{ mealDrop: MealDrop; dishes: Dish[] }>();
     expect(body.mealDrop.name).toContain("Sunday");
     expect(body.dishes.length).toBeGreaterThanOrEqual(1);
 
@@ -188,10 +192,10 @@ describe("API End-to-End Endpoint Verification", () => {
     });
 
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.body);
+    const body = res.json<{ state: string }[]>();
     expect(body.length).toBeGreaterThanOrEqual(6);
 
-    const states = new Set(body.map((h: any) => h.state));
+    const states = new Set(body.map((h) => h.state));
     expect(states.has("Lagos")).toBe(true);
     expect(states.has("Abuja (FCT)")).toBe(true);
   });
@@ -203,10 +207,7 @@ describe("API End-to-End Endpoint Verification", () => {
       url: "/v1/delivery/eligibility?vendorId=vendor-amaka&areaId=area-ikotun",
     });
     expect(resEligible.statusCode).toBe(200);
-    const bodyEligible = JSON.parse(resEligible.body);
-    expect(bodyEligible.status).toBe("eligible");
-    expect(bodyEligible.deliveryFee.amount).toBe(800);
-    expect(bodyEligible.estimate).toBe("30–45 min");
+    expect(resEligible.json<DeliveryEligibility>()).toMatchObject({ status: "eligible", deliveryFee: { amount: 800 }, estimate: "30–45 min" });
 
     // 2. Pickup only vendor
     const resPickup = await app.inject({
@@ -214,7 +215,7 @@ describe("API End-to-End Endpoint Verification", () => {
       url: "/v1/delivery/eligibility?vendorId=vendor-butter-crumb&areaId=area-surulere",
     });
     expect(resPickup.statusCode).toBe(200);
-    expect(JSON.parse(resPickup.body).status).toBe("pickup_only");
+    expect(resPickup.json<DeliveryEligibility>().status).toBe("pickup_only");
 
     // 3. Outside coverage area
     const resOutside = await app.inject({
@@ -222,7 +223,7 @@ describe("API End-to-End Endpoint Verification", () => {
       url: "/v1/delivery/eligibility?vendorId=vendor-amaka&areaId=area-ikeja",
     });
     expect(resOutside.statusCode).toBe(200);
-    expect(JSON.parse(resOutside.body).status).toBe("outside_area");
+    expect(resOutside.json<DeliveryEligibility>().status).toBe("outside_area");
   });
 
   it("GET /v1/cart: returns customer active cart", async () => {
@@ -231,7 +232,7 @@ describe("API End-to-End Endpoint Verification", () => {
       url: "/v1/cart",
     });
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.body);
+    const body = res.json<Cart>();
     expect(body.vendorId).toBe("vendor-amaka");
     expect(body.items.length).toBeGreaterThanOrEqual(1);
   });
@@ -243,8 +244,8 @@ describe("API End-to-End Endpoint Verification", () => {
     const teni = await authHeaderFor("customer-teni");
     const profileRes = await app.inject({ method: "GET", url: "/v1/account/profile", headers: teni });
     expect(profileRes.statusCode).toBe(200);
-    expect(profileRes.json().name).toBe("Teni Adebayo");
-    expect(profileRes.json().defaultAddressId).toBeNull(); // no address yet: null, not ""
+    expect(profileRes.json<CustomerProfile>().name).toBe("Teni Adebayo");
+    expect(profileRes.json<CustomerProfile>().defaultAddressId).toBeNull(); // no address yet: null, not ""
 
     const created = await app.inject({
       method: "POST",
@@ -253,7 +254,7 @@ describe("API End-to-End Endpoint Verification", () => {
       payload: { label: "Home", line1: "12 Community Road", areaId: "area-ikotun", areaName: "Ikotun" },
     });
     expect(created.statusCode).toBe(201);
-    expect(created.json().isDefault).toBe(true);
+    expect(created.json<CustomerAddress>().isDefault).toBe(true);
 
     const addressRes = await app.inject({ method: "GET", url: "/v1/account/addresses", headers: teni });
     expect(addressRes.json()).toHaveLength(1);
@@ -261,7 +262,7 @@ describe("API End-to-End Endpoint Verification", () => {
     // Another customer cannot see or delete it.
     const chidera = await authHeaderFor("customer-chidera");
     expect((await app.inject({ method: "GET", url: "/v1/account/addresses", headers: chidera })).json()).toEqual([]);
-    const id = created.json().id as string;
+    const id = created.json<CustomerAddress>().id;
     expect((await app.inject({ method: "DELETE", url: `/v1/account/addresses/${id}`, headers: chidera })).statusCode).toBe(404);
     expect((await app.inject({ method: "DELETE", url: `/v1/account/addresses/${id}`, headers: teni })).statusCode).toBe(204);
   });
@@ -285,7 +286,7 @@ describe("API End-to-End Endpoint Verification", () => {
     });
     expect(freezeRes.statusCode).toBe(200);
     expect(freezeRes.json()).toMatchObject({ checkoutFrozen: true, reason: "Suspected abnormal settlement traffic" });
-    expect((await app.inject({ method: "GET", url: "/v1/platform/status" })).json().checkoutFrozen).toBe(true);
+    expect((await app.inject({ method: "GET", url: "/v1/platform/status" })).json<PlatformStatus>().checkoutFrozen).toBe(true);
 
     const unfreezeRes = await app.inject({
       method: "POST",
@@ -303,16 +304,16 @@ describe("API End-to-End Endpoint Verification", () => {
 
     const res = await app.inject({ method: "GET", url: "/v1/admin/dashboard", headers: await authHeaderFor("admin-nneka") });
     expect(res.statusCode).toBe(200);
-    const body = res.json();
+    const body = res.json<AdminDashboardSnapshot>();
     expect(body.access.name).toBe("Nneka Okafor");
     expect(body.deliveryZones.length).toBeGreaterThanOrEqual(6);
     expect(body.auditLog.length).toBeGreaterThanOrEqual(1);
     expect(body.vendors.length).toBeGreaterThanOrEqual(6);
 
-    const amaka = body.vendors.find((v: { vendor: { id: string } }) => v.vendor.id === "vendor-amaka");
-    expect(amaka.compliance.accountNumber).toBe("••••6789");
-    expect(amaka.compliance.foodSafetyCertified).toBe(false);
-    expect(amaka.compliance.hygieneCertNumber).toBeNull();
+    const compliance = present(present(body.vendors.find((v) => v.vendor.id === "vendor-amaka")).compliance);
+    expect(compliance.accountNumber).toBe("••••6789");
+    expect(compliance.foodSafetyCertified).toBe(false);
+    expect(compliance.hygieneCertNumber).toBeNull();
     const raw = res.body;
     for (const leaked of ["0123456789", "+2348000000001", "teni@example.com", "LSMOH-EHO-1020", "+234 803 219 4481"]) {
       expect(raw).not.toContain(leaked);
@@ -322,6 +323,6 @@ describe("API End-to-End Endpoint Verification", () => {
     expect(body.flags).toMatchObject({ payouts: false, restrictedGoods: false });
     expect(body.settings.supportEmail).toBeNull(); // unknown, not ""
     // Two seeded paid orders: ₦10,100 + ₦6,300 (plus any paid orders earlier tests created).
-    expect(body.finance.grossOrderValue.amount).toBeGreaterThanOrEqual(16_400);
+    expect(present(body.finance.grossOrderValue).amount).toBeGreaterThanOrEqual(16_400);
   });
 });

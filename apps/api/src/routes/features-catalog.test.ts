@@ -5,11 +5,15 @@ import { eq, sql } from "drizzle-orm";
 import { buildServer } from "../server";
 import { seedDatabase } from "../db/seed";
 import { loadEnv } from "../env";
-import { authHeaderFor } from "../test-helpers";
+import type { CheckoutResponse, MyVendorApplicationResponse, Quote, VendorApplicationListResponse, VendorCatalogResponse, VendorDish, VendorMealDrop, VendorZone } from "@mealhrs/contracts";
+import type { AdminDashboardSnapshot, Dish, MenuOffer } from "@mealhrs/domain";
+import { authHeaderFor, present } from "../test-helpers";
+import { one } from "../services/errors";
 import {
   auditLogsTable,
   dishesTable,
   getDb,
+  rowsOf,
   ordersTable,
   refundsTable,
   usersTable,
@@ -19,7 +23,7 @@ import { accountNumberContext, decryptField, encryptField, encryptLegacyBankDeta
 import { isOpenAt, isOpenNow } from "../services/hours";
 import { isAllowedImageUrl, stableUuid } from "../services/catalog";
 
-type Json = Record<string, any>;
+type Body = Record<string, unknown>;
 
 const ORIGINAL_ENV = { ...process.env };
 let app: FastifyInstance;
@@ -39,11 +43,11 @@ afterAll(async () => {
 });
 
 const db = () => getDb();
-const call = async (method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE", url: string, user?: string, payload?: unknown) =>
-  app.inject({ method, url, ...(payload === undefined ? {} : { payload: payload as Json }), headers: user ? await authHeaderFor(user) : {} });
+const call = async (method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE", url: string, user?: string, payload?: object) =>
+  app.inject({ method, url, ...(payload === undefined ? {} : { payload }), headers: user ? await authHeaderFor(user) : {} });
 
 const VENDOR = "vendor-owner-amaka"; // owns vendor-amaka
-const dishBody = (over: Json = {}) => ({
+const dishBody = (over: Body = {}) => ({
   name: "Ofada Rice & Ayamase",
   description: "Local ofada rice with green pepper stew.",
   category: "Rice",
@@ -70,18 +74,18 @@ describe("bank details encryption (LEG-07)", () => {
     await db().update(vendorsTable).set({ accountNumber: "1234509876", accountNumberCiphertext: null }).where(eq(vendorsTable.id, "vendor-garden-city"));
     expect(await encryptLegacyBankDetails()).toBe(1);
     expect(await encryptLegacyBankDetails()).toBe(0);
-    const [row] = await db().select().from(vendorsTable).where(eq(vendorsTable.id, "vendor-garden-city"));
+    const row = one(await db().select().from(vendorsTable).where(eq(vendorsTable.id, "vendor-garden-city")));
     expect(row.accountNumber).toBeNull();
     expect(row.accountNumberLast4).toBe("9876");
-    expect(decryptField(row.accountNumberCiphertext, accountNumberContext("vendor-garden-city"))).toBe("1234509876");
+    expect(decryptField(present(row.accountNumberCiphertext), accountNumberContext("vendor-garden-city"))).toBe("1234509876");
     const plaintext = await db().execute(sql`SELECT count(*)::int AS n FROM vendors WHERE account_number IS NOT NULL`);
-    expect(plaintext.rows[0].n).toBe(0);
+    expect(rowsOf<{ n: number }>(plaintext)).toEqual([{ n: 0 }]);
   });
 
   it("admin dashboard shows only the last 4 digits", async () => {
     const res = await call("GET", "/v1/admin/dashboard", "admin-nneka");
-    const amaka = res.json().vendors.find((v: Json) => v.vendor.id === "vendor-amaka");
-    expect(amaka.compliance.accountNumber).toBe("••••6789");
+    const amaka = present(res.json<AdminDashboardSnapshot>().vendors.find((v) => v.vendor.id === "vendor-amaka"));
+    expect(amaka.compliance?.accountNumber).toBe("••••6789");
     expect(res.body).not.toContain("0123456789");
     expect(res.body).not.toContain("v1.");
   });
@@ -127,13 +131,13 @@ describe("vendor catalog (EG-4)", () => {
     expect((await call("GET", "/v1/vendor/catalog?vendorId=vendor-missing", "admin-nneka")).statusCode).toBe(404);
     const own = await call("GET", "/v1/vendor/catalog?vendorId=vendor-mama-k", VENDOR); // vendors cannot pick another kitchen
     expect(own.statusCode).toBe(200);
-    expect(own.json().dishes.map((d: Json) => d.id)).toEqual(["dish-jollof-chicken"]);
-    expect(own.json().zones[0]).toMatchObject({ areaId: "area-egbe", deliveryFeeKobo: 90_000 });
-    expect(own.json().hours).toEqual({ days: [], specialClosureNote: null });
+    expect(own.json<VendorCatalogResponse>().dishes.map((d) => d.id)).toEqual(["dish-jollof-chicken"]);
+    expect(own.json<VendorCatalogResponse>().zones[0]).toMatchObject({ areaId: "area-egbe", deliveryFeeKobo: 90_000 });
+    expect(own.json<VendorCatalogResponse>().hours).toEqual({ days: [], specialClosureNote: null });
   });
 
   it("validates dish input: image host, https, price, restricted categories", async () => {
-    const bad = async (over: Json) => (await call("POST", "/v1/vendor/dishes", VENDOR, dishBody(over))).statusCode;
+    const bad = async (over: Body) => (await call("POST", "/v1/vendor/dishes", VENDOR, dishBody(over))).statusCode;
     expect(await bad({ imageUrl: "https://evil.example.com/x.jpg" })).toBe(400);
     expect(await bad({ imageUrl: "http://images.example-cdn.com/x.jpg" })).toBe(400);
     expect(await bad({ imageUrl: "javascript:alert(1)" })).toBe(400);
@@ -148,21 +152,22 @@ describe("vendor catalog (EG-4)", () => {
   it("creates, edits and archives a dish; other kitchens cannot touch it", async () => {
     const created = await call("POST", "/v1/vendor/dishes", VENDOR, dishBody());
     expect(created.statusCode, created.body).toBe(201);
-    const dish = created.json();
+    const dish = created.json<VendorDish>();
+    const goat = (d: VendorDish) => present(present(d.optionGroups[0]).options[1]);
     expect(dish).toMatchObject({ priceKobo: 420_000, allergens: null, isAvailable: true, restricted: false });
-    expect(dish.optionGroups[0].options[1]).toMatchObject({ name: "Goat", priceDeltaKobo: 50_000 });
+    expect(goat(dish)).toMatchObject({ name: "Goat", priceDeltaKobo: 50_000 });
 
     // Public menu shows it with the option delta in display naira, and the quote prices the option.
-    const menu = (await call("GET", "/v1/catalog/vendors/vendor-amaka/menu")).json();
-    const listed = menu.find((m: Json) => m.dish.id === dish.id);
-    expect(listed.dish.optionGroups[0].choices[1].priceDelta).toMatchObject({ amount: 500 });
+    const menu = (await call("GET", "/v1/catalog/vendors/vendor-amaka/menu")).json<{ dish: Dish; offer: MenuOffer }[]>();
+    const listed = present(menu.find((m) => m.dish.id === dish.id));
+    expect(present(present(listed.dish.optionGroups[0]).choices[1]).priceDelta).toMatchObject({ amount: 500 });
     const quote = await call("POST", "/v1/checkout/quote", undefined, {
       vendorId: "vendor-amaka",
       orderingMode: "immediate",
       fulfillmentMode: "pickup",
-      items: [{ offerId: `offer-${dish.id}`, quantity: 1, optionIds: [dish.optionGroups[0].options[1].id] }],
+      items: [{ offerId: `offer-${dish.id}`, quantity: 1, optionIds: [goat(dish).id] }],
     });
-    expect(quote.json().lines[0].unitKobo).toBe(470_000);
+    expect(quote.json<Quote>().lines[0]?.unitKobo).toBe(470_000);
 
     // Another vendor cannot edit or archive it (indistinguishable from missing).
     await db().update(usersTable).set({ vendorId: "vendor-mama-k" }).where(eq(usersTable.id, "customer-adaeze"));
@@ -172,11 +177,11 @@ describe("vendor catalog (EG-4)", () => {
 
     const patched = await call("PATCH", `/v1/vendor/dishes/${dish.id}`, VENDOR, { priceKobo: 450_000, allergens: [] });
     expect(patched.json()).toMatchObject({ priceKobo: 450_000, allergens: [] });
-    expect(patched.json().optionGroups[0].options[1].id).toBe(dish.optionGroups[0].options[1].id); // stable ids
+    expect(goat(patched.json<VendorDish>()).id).toBe(goat(dish).id); // stable ids
 
     expect((await call("DELETE", `/v1/vendor/dishes/${dish.id}`, VENDOR)).statusCode).toBe(204);
     expect((await call("GET", `/v1/catalog/dishes/${dish.id}`)).statusCode).toBe(404);
-    const [row] = await db().select().from(dishesTable).where(eq(dishesTable.id, dish.id));
+    const row = one(await db().select().from(dishesTable).where(eq(dishesTable.id, dish.id)));
     expect(row.archivedAt).not.toBeNull();
     expect(row.isAvailable).toBe(false);
     expect((await call("PATCH", `/v1/vendor/dishes/${dish.id}`, VENDOR, { priceKobo: 1 })).statusCode).toBe(404);
@@ -189,7 +194,7 @@ describe("vendor catalog (EG-4)", () => {
     expect((await call("PUT", "/v1/vendor/zones", VENDOR, { zones: [{ ...zone, deliveryFeeKobo: -1 }] })).statusCode).toBe(400);
     const res = await call("PUT", "/v1/vendor/zones", VENDOR, { zones: [zone, { ...zone, areaId: "area-ikotun", deliveryFeeKobo: 80_000 }] });
     expect(res.statusCode, res.body).toBe(200);
-    expect(res.json().zones.map((z: Json) => [z.areaId, z.name, z.deliveryFeeKobo])).toEqual([
+    expect(res.json<{ zones: VendorZone[] }>().zones.map((z) => [z.areaId, z.name, z.deliveryFeeKobo])).toEqual([
       ["area-ikotun", "Ikotun", 80_000],
       ["area-surulere", "Surulere", 70_000],
     ]);
@@ -197,7 +202,7 @@ describe("vendor catalog (EG-4)", () => {
       vendorId: "vendor-amaka", orderingMode: "immediate", fulfillmentMode: "delivery", areaId: "area-egbe",
       items: [{ offerId: "offer-dish-jollof-chicken", quantity: 1 }],
     });
-    expect(eligibility.json().eligibility.status).toBe("outside_area"); // Egbe zone was removed
+    expect(eligibility.json<Quote>().eligibility.status).toBe("outside_area"); // Egbe zone was removed
   });
 
   it("updates storefront and hours with validation", async () => {
@@ -218,7 +223,7 @@ describe("vendor catalog (EG-4)", () => {
 
 describe("meal drops (EG-4)", () => {
   const future = (h: number) => new Date(Date.now() + h * 3600_000).toISOString();
-  const dropBody = (over: Json = {}) => ({ dishId: "dish-jollof-chicken", title: "Friday Jollof Batch", batchDate: "2027-01-08", cutoffAt: future(24), portionsMax: 10, maxPerOrder: 3, ...over });
+  const dropBody = (over: Body = {}) => ({ dishId: "dish-jollof-chicken", title: "Friday Jollof Batch", batchDate: "2027-01-08", cutoffAt: future(24), portionsMax: 10, maxPerOrder: 3, ...over });
 
   it("validates cutoff, ownership of the dish and limits", async () => {
     expect((await call("POST", "/v1/vendor/meal-drops", VENDOR, dropBody({ cutoffAt: future(-1) }))).statusCode).toBe(400);
@@ -231,7 +236,7 @@ describe("meal drops (EG-4)", () => {
   it("cancelling refunds every paid order exactly once", async () => {
     const created = await call("POST", "/v1/vendor/meal-drops", VENDOR, dropBody());
     expect(created.statusCode, created.body).toBe(201);
-    const drop = created.json();
+    const drop = created.json<VendorMealDrop>();
 
     const order = async (customer: string, pay: boolean) => {
       const res = await call("POST", "/v1/orders/checkout", customer, {
@@ -239,8 +244,8 @@ describe("meal drops (EG-4)", () => {
         items: [{ offerId: "offer-dish-jollof-chicken", quantity: 2 }], idempotencyKey: randomUUID(),
       });
       expect(res.statusCode, res.body).toBe(201);
-      if (pay) await call("POST", `/v1/payments/simulator/${res.json().payment.reference}/complete`, customer, { outcome: "success" });
-      return res.json().order.id as string;
+      if (pay) await call("POST", `/v1/payments/simulator/${res.json<CheckoutResponse>().payment.reference}/complete`, customer, { outcome: "success" });
+      return res.json<CheckoutResponse>().order.id;
     };
     const paidA = await order("customer-teni", true);
     const paidB = await order("customer-chidera", true);
@@ -254,18 +259,18 @@ describe("meal drops (EG-4)", () => {
     expect(cancel.statusCode, cancel.body).toBe(200);
     expect(cancel.json()).toMatchObject({ mealDrop: { status: "cancelled" }, refundedOrders: 2 });
     const again = await call("PATCH", `/v1/vendor/meal-drops/${drop.id}`, VENDOR, { status: "cancelled" });
-    expect(again.json().refundedOrders).toBe(0);
+    expect(again.json<{ refundedOrders: number }>().refundedOrders).toBe(0);
     expect((await call("PATCH", `/v1/vendor/meal-drops/${drop.id}`, VENDOR, { status: "open" })).statusCode).toBe(409);
 
     for (const id of [paidA, paidB]) {
       const refunds = await db().select().from(refundsTable).where(eq(refundsTable.orderId, id));
       expect(refunds).toHaveLength(1);
-      const [row] = await db().select().from(ordersTable).where(eq(ordersTable.id, id));
-      expect(refunds[0].amountKobo).toBe(row.totalKobo);
+      const row = one(await db().select().from(ordersTable).where(eq(ordersTable.id, id)));
+      expect(one(refunds).amountKobo).toBe(row.totalKobo);
       expect(row.orderStatus).toBe("cancelled");
       expect(row.paymentStatus).toBe("refunded"); // simulator refunds complete immediately
     }
-    const [pending] = await db().select().from(ordersTable).where(eq(ordersTable.id, unpaid));
+    const pending = one(await db().select().from(ordersTable).where(eq(ordersTable.id, unpaid)));
     expect(pending.orderStatus).toBe("cancelled");
     expect(await db().select().from(refundsTable).where(eq(refundsTable.orderId, unpaid))).toHaveLength(0);
     expect(stableUuid("x")).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/);
@@ -273,7 +278,7 @@ describe("meal drops (EG-4)", () => {
 });
 
 describe("vendor onboarding + admin review (EG-5)", () => {
-  const application = (over: Json = {}) => ({
+  const application = (over: Body = {}) => ({
     kitchenName: "Iya Bose Kitchen",
     category: "Nigerian kitchen",
     publicArea: "Garki, Abuja",
@@ -299,44 +304,44 @@ describe("vendor onboarding + admin review (EG-5)", () => {
   it("submits, requests changes, resubmits, approves; only last4 ever leaves the API", async () => {
     const submitted = await call("POST", "/v1/vendor-applications", "customer-chidera", application());
     expect(submitted.statusCode, submitted.body).toBe(201);
-    const app1 = submitted.json().application;
+    const app1 = present(submitted.json<MyVendorApplicationResponse>().application);
     expect(app1).toMatchObject({ status: "submitted", accountNumberLast4: "0042", applicant: { id: "customer-chidera" } });
     expect(submitted.body).not.toContain("0000000042");
     expect((await call("POST", "/v1/vendor-applications", "customer-chidera", application())).statusCode).toBe(409);
 
-    const [vendor] = await db().select().from(vendorsTable).where(eq(vendorsTable.id, app1.vendorId));
+    const vendor = one(await db().select().from(vendorsTable).where(eq(vendorsTable.id, app1.vendorId)));
     expect(vendor).toMatchObject({ status: "pending_review", verified: false, accountNumber: null });
-    expect(decryptField(vendor.accountNumberCiphertext, accountNumberContext(vendor.id))).toBe("0000000042");
+    expect(decryptField(present(vendor.accountNumberCiphertext), accountNumberContext(vendor.id))).toBe("0000000042");
     expect((await call("GET", "/v1/catalog/vendors/" + vendor.slug)).statusCode).toBe(404); // not public yet
 
     const mine = await call("GET", "/v1/vendor-applications/mine", "customer-chidera");
-    expect(mine.json().application.id).toBe(app1.id);
+    expect(mine.json<MyVendorApplicationResponse>().application?.id).toBe(app1.id);
     expect((await call("GET", "/v1/vendor-applications/mine", "customer-teni")).json()).toEqual({ application: null });
 
     expect((await call("GET", "/v1/admin/vendor-applications", "customer-chidera")).statusCode).toBe(403);
     const list = await call("GET", "/v1/admin/vendor-applications?status=submitted", "admin-nneka");
-    expect(list.json().items.map((a: Json) => a.vendorId)).toEqual(expect.arrayContaining([app1.vendorId, "vendor-bisi-bowls"]));
+    expect(list.json<VendorApplicationListResponse>().items.map((a) => a.vendorId)).toEqual(expect.arrayContaining([app1.vendorId, "vendor-bisi-bowls"]));
     expect(list.body).not.toMatch(/0000000042|0000000017/);
 
-    const review = (body: Json, user = "admin-nneka") => call("POST", `/v1/admin/vendors/${app1.vendorId}/review`, user, body);
+    const review = (body: Body, user = "admin-nneka") => call("POST", `/v1/admin/vendors/${app1.vendorId}/review`, user, body);
     expect((await review({ decision: "approve", note: "ok" }, VENDOR)).statusCode).toBe(403);
     expect((await review({ decision: "maybe", note: "ok" })).statusCode).toBe(400);
     expect((await call("POST", "/v1/admin/vendors/vendor-nope/review", "admin-nneka", { decision: "approve", note: "Looks fine" })).statusCode).toBe(404);
 
     const changes = await review({ decision: "request_changes", note: "Upload a clearer hygiene certificate." });
-    expect(changes.json().application).toMatchObject({ status: "changes_requested", reviewNote: "Upload a clearer hygiene certificate." });
+    expect(changes.json<MyVendorApplicationResponse>().application).toMatchObject({ status: "changes_requested", reviewNote: "Upload a clearer hygiene certificate." });
     expect((await review({ decision: "approve", note: "Looks fine" })).statusCode).toBe(409); // not submitted
 
     const resubmitted = await call("POST", "/v1/vendor-applications", "customer-chidera", application({ accountNumber: "0000000043" }));
-    expect(resubmitted.json().application).toMatchObject({ id: app1.id, vendorId: app1.vendorId, status: "submitted", accountNumberLast4: "0043" });
+    expect(resubmitted.json<MyVendorApplicationResponse>().application).toMatchObject({ id: app1.id, vendorId: app1.vendorId, status: "submitted", accountNumberLast4: "0043" });
 
     const approved = await review({ decision: "approve", note: "Documents checked.", hygieneCertVerified: true });
-    expect(approved.json().application).toMatchObject({ status: "approved", hygieneCertVerified: true });
+    expect(approved.json<MyVendorApplicationResponse>().application).toMatchObject({ status: "approved", hygieneCertVerified: true });
     const [user] = await db().select().from(usersTable).where(eq(usersTable.id, "customer-chidera"));
     expect(user).toMatchObject({ role: "vendor", vendorId: app1.vendorId });
     expect((await call("GET", "/v1/catalog/vendors/" + vendor.slug)).statusCode).toBe(200);
     expect((await call("GET", "/v1/vendor/catalog", "customer-chidera")).statusCode).toBe(200);
     const audit = await db().select().from(auditLogsTable).where(eq(auditLogsTable.target, app1.vendorId));
-    expect(audit.map((a: Json) => a.action).sort()).toEqual(["vendor_application_approved", "vendor_application_changes_requested"]);
+    expect(audit.map((a) => a.action).sort()).toEqual(["vendor_application_approved", "vendor_application_changes_requested"]);
   });
 });
