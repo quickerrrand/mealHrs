@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { getDb, getUnderlyingPglite } from "./index";
+import { encryptLegacyBankDetails } from "../services/crypto";
 
 const MIGRATIONS_DIR = fileURLToPath(new URL("./migrations/", import.meta.url));
 const MIGRATION_FILE = /^\d{4}_[a-z0-9_]+\.sql$/;
@@ -61,5 +62,7 @@ export async function runMigrations(): Promise<string[]> {
     }
   });
 
+  // Data steps SQL cannot do (needs the app key). Idempotent; a no-op once done.
+  await encryptLegacyBankDetails();
   return applied;
 }

@@ -16,6 +16,13 @@ import { accountRoutes } from "./routes/account";
 import { vendorRoutes } from "./routes/vendor";
 import { adminRoutes } from "./routes/admin";
 import { adminMoneyRoutes } from "./routes/admin-money";
+import { vendorCatalogRoutes } from "./routes/vendor-catalog";
+import { onboardingRoutes } from "./routes/onboarding";
+import { reviewRoutes } from "./routes/reviews";
+import { supportRoutes } from "./routes/support";
+import { socialRoutes } from "./routes/social";
+import { notificationsRoutes } from "./routes/notifications";
+import { payoutsRoutes } from "./routes/payouts";
 
 export { toMenuOffer } from "./routes/catalog-mappers";
 
@@ -27,7 +34,7 @@ declare module "fastify" {
 }
 
 /** Never logged: credentials, signatures and customer PII (H-9). */
-const REDACT_PATHS = [
+export const REDACT_PATHS = [
   "req.headers.authorization",
   "req.headers.cookie",
   'req.headers["x-paystack-signature"]',
@@ -81,6 +88,13 @@ export function buildServer(): FastifyInstance {
   app.register(vendorRoutes);
   app.register(adminRoutes);
   app.register(adminMoneyRoutes);
+  app.register(vendorCatalogRoutes);
+  app.register(onboardingRoutes);
+  app.register(reviewRoutes);
+  app.register(supportRoutes);
+  app.register(socialRoutes);
+  app.register(notificationsRoutes);
+  app.register(payoutsRoutes);
 
   return app;
 }

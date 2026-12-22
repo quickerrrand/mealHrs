@@ -4,3 +4,4 @@ export * from "./catalog";
 export * from "./orders";
 export * from "./platform";
 export * from "./money";
+export * from "./features";

@@ -1,5 +1,5 @@
 export type PaystackWebhookPayload = Readonly<{
-  event: "charge.success" | "transfer.success" | "transfer.failed" | string;
+  event: "charge.success" | "transfer.success" | "transfer.failed" | (string & {});
   data: Readonly<{
     id?: number;
     reference: string;

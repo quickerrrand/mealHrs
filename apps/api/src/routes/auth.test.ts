@@ -152,7 +152,8 @@ describe("phone OTP auth", () => {
 
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("https://api.ng.termii.com/api/sms/send");
-    const sent = JSON.parse(String(init.body));
+    expect(typeof init.body).toBe("string");
+    const sent = JSON.parse(init.body as string);
     expect(sent).toMatchObject({ api_key: "test-key", to: phone.slice(1), from: "MealHrs", type: "plain", channel: "generic" });
     const code = /(\d{6})/.exec(sent.sms)?.[1] ?? "";
     expect((await verify(phone, code)).statusCode).toBe(200);

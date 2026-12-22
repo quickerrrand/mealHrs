@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import {
   asAreaId,
   asDishId,
@@ -18,11 +18,9 @@ import {
   ordersTable,
   orderEventsTable,
   orderItemsTable,
-  ledgerEntriesTable,
   refundsTable,
   usersTable,
 } from "../db/index";
-import { env } from "../env";
 import { requireUser } from "../plugins/auth";
 import { parseOrReply, sendError } from "../plugins/errors";
 import { one, sendFailure } from "../services/errors";
@@ -37,7 +35,7 @@ const PAYMENT_LABEL: Record<string, string> = { paid: "Paid", refund_pending: "R
 const OPEN_ORDER = new Set(["pending_vendor", "confirmed", "preparing", "ready"]);
 
 /** The kitchen this request acts for: a vendor's own kitchen, or ?vendorId= for admins. Never a default kitchen. */
-function vendorScope(req: FastifyRequest, reply: FastifyReply): string | null {
+export function vendorScope(req: FastifyRequest, reply: FastifyReply): string | null {
   const user = req.user!;
   if (user.role === "vendor") {
     if (user.vendorId) return user.vendorId;
@@ -106,20 +104,6 @@ export async function vendorRoutes(app: FastifyInstance) {
     }
   });
 
-  /** Payouts are legal-gated: 403 feature_disabled until FEATURE_PAYOUTS=true. */
-  app.get("/v1/vendor/payouts", { preHandler: requireUser("vendor", "admin") }, async (req, reply) => {
-    if (!env.FEATURE_PAYOUTS) return sendError(reply, "feature_disabled", "Payouts are not available yet.");
-    const vendorId = vendorScope(req, reply);
-    if (!vendorId) return reply;
-    const [row]: { balance: number | string | null }[] = await getDb()
-      .select({
-        balance: sql<number>`coalesce(sum(case when ${ledgerEntriesTable.direction} = 'credit' then ${ledgerEntriesTable.amountKobo} else -${ledgerEntriesTable.amountKobo} end), 0)`,
-      })
-      .from(ledgerEntriesTable)
-      .where(and(eq(ledgerEntriesTable.vendorId, vendorId), inArray(ledgerEntriesTable.account, ["vendor_payable", "tips_payable"])));
-    return { currency: "NGN", payableKobo: Number(row?.balance ?? 0), payouts: [] };
-  });
-
   /**
    * Kitchen dashboard scoped to the signed-in vendor (H-14). Every figure is computed from this kitchen's own
    * orders/ledger, or null when it cannot be known yet (H-5). No verification or payout claims are invented (C-12).
@@ -182,7 +166,7 @@ export async function vendorRoutes(app: FastifyInstance) {
 
     const completed: ("profile" | "fulfillment" | "payout_preview" | "first_menu")[] = ["profile"];
     if (zones.some((z) => z.enabled) || modes.includes("pickup")) completed.push("fulfillment");
-    if (vendor.accountNumber) completed.push("payout_preview");
+    if (vendor.accountNumberLast4) completed.push("payout_preview");
     if (dishes.length > 0) completed.push("first_menu");
 
     return {
@@ -296,7 +280,7 @@ export async function vendorRoutes(app: FastifyInstance) {
       })),
       payoutAccount: {
         bankName: vendor.bankName ?? "",
-        accountNumberMasked: vendor.accountNumber ? `•••• ${vendor.accountNumber.slice(-4)}` : "",
+        accountNumberMasked: vendor.accountNumberLast4 ? `•••• ${vendor.accountNumberLast4}` : "",
         accountName: vendor.accountName ?? "",
         settlementSchedule: "Not available yet",
         verified: false,

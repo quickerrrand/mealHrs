@@ -12,7 +12,7 @@ import { authHeaderFor } from "./test-helpers";
 const ORIGINAL_ENV = { ...process.env };
 
 describe("env (M-3)", () => {
-  const prod = { NODE_ENV: "production", DATABASE_URL: "postgres://db.example.com/mealhrs", CORS_ORIGINS: "https://mealhrs.ng", PAYMENTS_MODE: "disabled" };
+  const prod = { NODE_ENV: "production", DATABASE_URL: "postgres://db.example.com/mealhrs", CORS_ORIGINS: "https://mealhrs.ng", PAYMENTS_MODE: "disabled", DATA_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64") };
 
   it("accepts a minimal production config and keeps legal-gated features off", () => {
     const env = parseEnv(prod);
@@ -30,6 +30,10 @@ describe("env (M-3)", () => {
     [{ FEATURE_PAYOUTS: "true" }, "FEATURE_PAYOUTS"],
     [{ SMS_PROVIDER: "termii" }, "TERMII_API_KEY"],
     [{ ADMIN_PHONES: "08031234567" }, "ADMIN_PHONES"],
+    [{ DATA_ENCRYPTION_KEY: "" }, "DATA_ENCRYPTION_KEY"],
+    [{ DATA_ENCRYPTION_KEY: "c2hvcnQ=" }, "DATA_ENCRYPTION_KEY"],
+    [{ IMAGE_HOSTS: "localhost" }, "IMAGE_HOSTS"],
+    [{ IMAGE_HOSTS: "https://cdn.example.com" }, "IMAGE_HOSTS"],
   ])("refuses production config %o", (override, variable) => {
     expect(() => parseEnv({ ...prod, ...override })).toThrow(variable);
   });

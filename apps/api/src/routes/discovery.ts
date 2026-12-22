@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { getDb, vendorsTable, dishesTable, vendorDeliveryZonesTable } from "../db/index";
+import { getDb, vendorsTable, dishesTable, vendorDeliveryZonesTable, savedPostsTable, vendorFollowsTable } from "../db/index";
 import { asVendorId, asSocialPostId } from "@mealhrs/domain";
 import { toMenuOffer, toPublicDish, toPublicVendor } from "./catalog-mappers";
 import { parseOrReply } from "../plugins/errors";
@@ -24,6 +24,55 @@ const searchQuery = z.object({
 
 const NO_ENGAGEMENT = { likes: 0, comments: 0, saves: 0 } as const;
 
+// shortcut: posts are synthesised per approved kitchen ("post-<vendorId>") until a posts table exists.
+const POST_PREFIX = "post-";
+export const vendorIdFromPostId = (postId: string) => (postId.startsWith(POST_PREFIX) ? postId.slice(POST_PREFIX.length) : null);
+
+const approvedIn = (ids: string[]) => and(eq(vendorsTable.status, "approved"), inArray(vendorsTable.id, ids));
+
+/** Feed cards for these kitchens: one synthesised post each, featuring their first non-archived dish. */
+async function feedItems(vendors: VendorRow[]) {
+  const dishes: DishRow[] = vendors.length
+    ? await getDb()
+        .select()
+        .from(dishesTable)
+        .where(and(inArray(dishesTable.vendorId, vendors.map((v) => v.id)), isNull(dishesTable.archivedAt)))
+    : [];
+  return vendors.map((vendor) => {
+    const featuredDish = dishes.find((d) => d.vendorId === vendor.id);
+    return {
+      post: {
+        id: asSocialPostId(`${POST_PREFIX}${vendor.id}`),
+        vendorId: asVendorId(vendor.id),
+        caption: vendor.description,
+        publishedAt: vendor.createdAt.toISOString(),
+        media: {
+          kind: "image" as const,
+          src: featuredDish?.imageUrl || vendor.coverUrl || "/assets/hero-jollof.png",
+          width: 1080,
+          height: 1920,
+          alt: `${vendor.name} featured dish`,
+        },
+        // No likes/comments backend yet: report zero rather than invented counts.
+        engagement: NO_ENGAGEMENT,
+        ...(featuredDish ? { linkedOfferId: `offer-${featuredDish.id}` } : {}),
+      },
+      vendor: toPublicVendor(vendor),
+      dish: featuredDish ? toPublicDish(featuredDish) : undefined,
+      offer: featuredDish ? toMenuOffer(featuredDish) : undefined,
+    };
+  });
+}
+
+async function followedVendorIds(userId: string): Promise<string[]> {
+  const rows: { vendorId: string }[] = await getDb()
+    .select({ vendorId: vendorFollowsTable.vendorId })
+    .from(vendorFollowsTable)
+    .where(eq(vendorFollowsTable.userId, userId))
+    .orderBy(desc(vendorFollowsTable.createdAt));
+  return rows.map((r) => r.vendorId);
+}
+
 export async function discoveryRoutes(app: FastifyInstance) {
   app.get("/v1/discovery/feed", async (req, reply) => {
     const query = parseOrReply(feedQuery, req.query, reply);
@@ -32,8 +81,8 @@ export async function discoveryRoutes(app: FastifyInstance) {
 
     let vendors: VendorRow[] = [];
     if (query.mode === "following") {
-      // shortcut: no follows table yet, so nobody follows anyone; add one with the social backend.
-      vendors = [];
+      const ids = req.user ? await followedVendorIds(req.user.id) : [];
+      vendors = ids.length ? await db.select().from(vendorsTable).where(approvedIn(ids)) : [];
     } else if (query.mode === "near_me" && query.areaId) {
       const zones: { vendorId: string }[] = await db
         .select({ vendorId: vendorDeliveryZonesTable.vendorId })
@@ -49,35 +98,7 @@ export async function discoveryRoutes(app: FastifyInstance) {
 
     const start = query.cursor ?? 0;
     const paged = vendors.slice(start, start + PAGE_SIZE);
-    const dishes: DishRow[] = paged.length
-      ? await db.select().from(dishesTable).where(inArray(dishesTable.vendorId, paged.map((v) => v.id)))
-      : [];
-
-    const items = paged.map((vendor) => {
-      const featuredDish = dishes.find((d) => d.vendorId === vendor.id);
-      return {
-        post: {
-          id: asSocialPostId(`post-${vendor.id}`),
-          vendorId: asVendorId(vendor.id),
-          caption: vendor.description,
-          publishedAt: vendor.createdAt.toISOString(),
-          media: {
-            kind: "image" as const,
-            src: featuredDish?.imageUrl || vendor.coverUrl || "/assets/hero-jollof.png",
-            width: 1080,
-            height: 1920,
-            alt: `${vendor.name} featured dish`,
-          },
-          // No likes/comments backend yet: report zero rather than invented counts.
-          engagement: NO_ENGAGEMENT,
-          ...(featuredDish ? { linkedOfferId: `offer-${featuredDish.id}` } : {}),
-        },
-        vendor: toPublicVendor(vendor),
-        dish: featuredDish ? toPublicDish(featuredDish) : undefined,
-        offer: featuredDish ? toMenuOffer(featuredDish) : undefined,
-      };
-    });
-
+    const items = await feedItems(paged);
     const nextCursor = start + items.length < vendors.length ? String(start + items.length) : null;
     return { items, nextCursor };
   });
@@ -89,7 +110,7 @@ export async function discoveryRoutes(app: FastifyInstance) {
     // shortcut: filters in memory over approved vendors; move to SQL ILIKE / full-text search when the catalog grows.
     const vendors: VendorRow[] = await db.select().from(vendorsTable).where(eq(vendorsTable.status, "approved"));
     const dishes: DishRow[] = vendors.length
-      ? await db.select().from(dishesTable).where(inArray(dishesTable.vendorId, vendors.map((v) => v.id)))
+      ? await db.select().from(dishesTable).where(and(inArray(dishesTable.vendorId, vendors.map((v) => v.id)), isNull(dishesTable.archivedAt)))
       : [];
 
     const normalized = query.query.toLowerCase();
@@ -119,8 +140,22 @@ export async function discoveryRoutes(app: FastifyInstance) {
     };
   });
 
-  // shortcut: there is no saves/follows table yet, so every user (and anonymous visitors) has none.
-  // When added, scope by req.user.id and return [] for anonymous requests.
-  app.get("/v1/discovery/saved-posts", async () => []);
-  app.get("/v1/discovery/followed-vendors", async () => []);
+  /** The signed-in user's saved posts as feed cards (anonymous: none). */
+  app.get("/v1/discovery/saved-posts", async (req) => {
+    if (!req.user) return [];
+    const saved: { postId: string }[] = await getDb()
+      .select({ postId: savedPostsTable.postId })
+      .from(savedPostsTable)
+      .where(eq(savedPostsTable.userId, req.user.id))
+      .orderBy(desc(savedPostsTable.createdAt));
+    const ids = saved.flatMap((s) => vendorIdFromPostId(s.postId) ?? []);
+    const vendors: VendorRow[] = ids.length ? await getDb().select().from(vendorsTable).where(approvedIn(ids)) : [];
+    return feedItems(ids.flatMap((id) => vendors.find((v) => v.id === id) ?? []));
+  });
+
+  app.get("/v1/discovery/followed-vendors", async (req) => {
+    const ids = req.user ? await followedVendorIds(req.user.id) : [];
+    const vendors: VendorRow[] = ids.length ? await getDb().select().from(vendorsTable).where(approvedIn(ids)) : [];
+    return ids.flatMap((id) => vendors.find((v) => v.id === id) ?? []).map(toPublicVendor);
+  });
 }

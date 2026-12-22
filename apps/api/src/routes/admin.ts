@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { desc } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import {
   asAreaId,
@@ -16,7 +16,7 @@ import {
   type MealDrop,
   type Order,
 } from "@mealhrs/domain";
-import { killswitchInputSchema } from "@mealhrs/contracts";
+import { killswitchInputSchema, userStatusInputSchema } from "@mealhrs/contracts";
 import {
   getDb,
   usersTable,
@@ -28,10 +28,13 @@ import {
   orderEventsTable,
   coverageHubsTable,
   auditLogsTable,
+  sessionsTable,
 } from "../db/index";
 import { env } from "../env";
 import { requireUser } from "../plugins/auth";
-import { parseOrReply } from "../plugins/errors";
+import { parseOrReply, sendError } from "../plugins/errors";
+import type { Tx } from "../services/payments";
+import { writeAudit } from "../services/support";
 import { getPlatformStatus, setCheckoutFrozen } from "../platform-state";
 import { toMenuOffer, toPublicDish, toPublicVendor } from "./catalog-mappers";
 
@@ -208,7 +211,7 @@ export async function adminRoutes(app: FastifyInstance) {
             kitchenAddress: v.kitchenAddress,
             managerPhone: maskPhone(owner?.phone ?? null),
             bankName: v.bankName,
-            accountNumber: maskAccountNumber(v.accountNumber),
+            accountNumber: maskAccountNumber(v.accountNumberLast4), // only last4 is stored in the clear (LEG-07)
             accountName: v.accountName,
           },
         };
@@ -304,5 +307,25 @@ export async function adminRoutes(app: FastifyInstance) {
     const input = parseOrReply(killswitchInputSchema, req.body, reply);
     if (!input || !req.user) return reply;
     return setCheckoutFrozen(input.enabled, input.reason, { id: req.user.id, name: req.user.name });
+  });
+
+  /** Restrict or reactivate a customer/vendor account. Restricting signs them out everywhere (sessions revoked). */
+  app.post("/v1/admin/users/:id/status", adminOnly, async (req, reply) => {
+    const params = parseOrReply(z.object({ id: z.string().trim().min(1).max(128) }), req.params, reply);
+    const input = params && parseOrReply(userStatusInputSchema, req.body, reply);
+    if (!params || !input || !req.user) return reply;
+    const actor = { id: req.user.id, name: req.user.name };
+    const outcome = await getDb().transaction(async (tx: Tx) => {
+      const [user]: UserRow[] = await tx.select().from(usersTable).where(eq(usersTable.id, params.id)).for("update").limit(1);
+      if (!user) return "not_found" as const;
+      if (user.role === "admin") return "forbidden" as const;
+      await tx.update(usersTable).set({ status: input.status }).where(eq(usersTable.id, user.id));
+      if (input.status === "restricted") await tx.delete(sessionsTable).where(eq(sessionsTable.userId, user.id));
+      await writeAudit(tx, actor, `user_${input.status}`, `${user.id}: ${input.reason}`.slice(0, 500), "security");
+      return "ok" as const;
+    });
+    if (outcome === "not_found") return sendError(reply, "not_found", "User not found.");
+    if (outcome === "forbidden") return sendError(reply, "forbidden", "Admin accounts cannot be restricted here.");
+    return { id: params.id, status: input.status };
   });
 }

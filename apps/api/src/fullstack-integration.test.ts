@@ -3,7 +3,6 @@ import { buildServer } from "./server";
 import { seedDatabase } from "./db/seed";
 import type { FastifyInstance } from "fastify";
 import { authHeaderFor } from "./test-helpers";
-import { asAreaId, asVendorId } from "@mealhrs/domain";
 
 // Adapter function identical to apps/web/src/lib/http-repositories.ts
 function createHttpRepositories(baseUrl: string) {

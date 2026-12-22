@@ -266,3 +266,362 @@ export const killswitchInputSchema = z.object({
   reason: z.string().trim().min(3).max(500),
 });
 export type KillswitchInput = z.infer<typeof killswitchInputSchema>;
+
+/* ========================================================================== */
+/* Phase 4 features: vendor catalog, onboarding, reviews, support, social,    */
+/* account. Owned by the API features agent; additive only.                   */
+/* ========================================================================== */
+
+const text = (min: number, max: number) => z.string().trim().min(min).max(max);
+const nullableText = (max: number) => z.string().trim().max(max).nullable();
+const yyyyMmDd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD.");
+const hhMm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use HH:MM (24-hour).");
+const unique = (keys: readonly string[]) => new Set(keys.map((k) => k.toLowerCase())).size === keys.length;
+
+export const fulfillmentModeSchema = z.enum(["delivery", "pickup"]);
+
+/* ------------------------------ Vendor catalog ----------------------------- */
+
+export const dishOptionGroupInputSchema = z
+  .object({
+    name: text(1, 60),
+    required: z.boolean(),
+    /** 1 = pick one; >1 = pick up to this many. */
+    maxSelect: z.number().int().min(1).max(20),
+    options: z
+      .array(z.object({ name: text(1, 60), priceDeltaKobo: kobo }))
+      .min(1)
+      .max(30)
+      .refine((items) => unique(items.map((o) => o.name)), "Option names must be unique in a group."),
+  })
+  .refine((g) => g.maxSelect <= g.options.length, { message: "maxSelect cannot exceed the number of options.", path: ["maxSelect"] });
+
+const dishFields = {
+  name: text(2, 120),
+  description: text(0, 1000),
+  category: text(2, 60),
+  priceKobo: z.number().int().positive().max(100_000_000),
+  /** https URL on an allowed image host (IMAGE_HOSTS) or a bundled /assets/ path; checked by the API. */
+  imageUrl: text(1, 2048),
+  /** null = the kitchen has not declared allergens (never shown as "none"). */
+  allergens: z.array(text(1, 40)).max(20).nullable(),
+  optionGroups: z.array(dishOptionGroupInputSchema).max(10).refine((items) => unique(items.map((g) => g.name)), "Option group names must be unique."),
+  isAvailable: z.boolean().optional(),
+};
+export const vendorDishInputSchema = z.object(dishFields);
+export type VendorDishInput = z.infer<typeof vendorDishInputSchema>;
+export const vendorDishPatchSchema = z.object(dishFields).partial();
+export type VendorDishPatch = z.infer<typeof vendorDishPatchSchema>;
+
+export const vendorDishSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string(),
+  category: z.string(),
+  priceKobo: kobo,
+  imageUrl: z.string(),
+  allergens: z.array(z.string()).nullable(),
+  optionGroups: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      required: z.boolean(),
+      maxSelect: z.number().int().positive(),
+      options: z.array(z.object({ id: z.string(), name: z.string(), priceDeltaKobo: kobo })),
+    }),
+  ),
+  isAvailable: z.boolean(),
+  /** Restricted goods cannot be ordered while FEATURE_RESTRICTED_GOODS is off. */
+  restricted: z.boolean(),
+});
+export type VendorDish = z.infer<typeof vendorDishSchema>;
+
+export const mealDropCreateInputSchema = z
+  .object({
+    dishId: text(1, 128),
+    title: text(3, 120),
+    batchDate: yyyyMmDd,
+    /** Must be in the future (checked by the API). */
+    cutoffAt: isoDateTime,
+    portionsMax: z.number().int().positive().max(10_000),
+    maxPerOrder: z.number().int().positive().max(100),
+  })
+  .refine((d) => d.maxPerOrder <= d.portionsMax, { message: "maxPerOrder cannot exceed portionsMax.", path: ["maxPerOrder"] });
+export type MealDropCreateInput = z.infer<typeof mealDropCreateInputSchema>;
+
+export const mealDropPatchInputSchema = z.object({
+  /** Must stay >= portions already reserved. */
+  portionsMax: z.number().int().positive().max(10_000).optional(),
+  cutoffAt: isoDateTime.optional(),
+  /** cancelled is final and refunds every paid order of the drop. */
+  status: z.enum(["open", "cancelled"]).optional(),
+});
+export type MealDropPatchInput = z.infer<typeof mealDropPatchInputSchema>;
+
+export const vendorMealDropSchema = z.object({
+  id: z.string(),
+  dishId: z.string(),
+  title: z.string(),
+  batchDate: z.string(),
+  cutoffAt: isoDateTime.nullable(),
+  portionsMax: z.number().int(),
+  portionsReserved: z.number().int(),
+  maxPerOrder: z.number().int(),
+  status: z.enum(["scheduled", "open", "locked", "completed", "cancelled"]),
+});
+export type VendorMealDrop = z.infer<typeof vendorMealDropSchema>;
+
+export const vendorZoneInputSchema = z.object({
+  areaId: text(1, 128),
+  enabled: z.boolean(),
+  deliveryFeeKobo: kobo.max(10_000_000),
+  minimumOrderKobo: kobo.max(100_000_000),
+  estimate: text(1, 40),
+  immediateEnabled: z.boolean(),
+  scheduledEnabled: z.boolean(),
+});
+export const vendorZonesInputSchema = z.object({
+  zones: z.array(vendorZoneInputSchema).max(100).refine((items) => unique(items.map((zone) => zone.areaId)), "Each area can appear once."),
+});
+export type VendorZonesInput = z.infer<typeof vendorZonesInputSchema>;
+export const vendorZoneSchema = vendorZoneInputSchema.extend({ name: z.string(), state: z.string() });
+export type VendorZone = z.infer<typeof vendorZoneSchema>;
+
+export const vendorStorefrontPatchSchema = z.object({
+  description: text(0, 600).optional(),
+  whatsAppPhone: e164PhoneSchema.nullable().optional(),
+  pickupAddress: text(5, 200).nullable().optional(),
+  pickupWindowNote: nullableText(200).optional(),
+  fulfillmentModes: z.array(fulfillmentModeSchema).min(1).max(2).refine((items) => unique(items), "Duplicate mode.").optional(),
+  acceptsOrders: z.boolean().optional(),
+});
+export type VendorStorefrontPatch = z.infer<typeof vendorStorefrontPatchSchema>;
+
+export const vendorStorefrontSettingsSchema = z.object({
+  name: z.string(),
+  slug: z.string(),
+  description: z.string(),
+  whatsAppPhone: z.string().nullable(),
+  pickupAddress: z.string().nullable(),
+  pickupWindowNote: z.string().nullable(),
+  fulfillmentModes: z.array(fulfillmentModeSchema),
+  acceptsOrders: z.boolean(),
+});
+export type VendorStorefrontSettings = z.infer<typeof vendorStorefrontSettingsSchema>;
+
+/** Weekly hours in Africa/Lagos time. close <= open means the window runs past midnight. No days = no hours set. */
+export const operatingHoursSchema = z.object({
+  days: z
+    .array(z.object({ day: z.number().int().min(0).max(6), open: hhMm, close: hhMm, closed: z.boolean() }))
+    .max(7)
+    .refine((items) => unique(items.map((d) => String(d.day))), "Each day can appear once."),
+  specialClosureNote: nullableText(300),
+});
+export type OperatingHours = z.infer<typeof operatingHoursSchema>;
+
+export const vendorCatalogResponseSchema = z.object({
+  dishes: z.array(vendorDishSchema),
+  mealDrops: z.array(vendorMealDropSchema),
+  zones: z.array(vendorZoneSchema),
+  storefront: vendorStorefrontSettingsSchema,
+  hours: operatingHoursSchema,
+});
+export type VendorCatalogResponse = z.infer<typeof vendorCatalogResponseSchema>;
+
+/* -------------------------------- Onboarding ------------------------------- */
+
+export const vendorApplicationInputSchema = z.object({
+  kitchenName: text(2, 80),
+  category: text(2, 60),
+  publicArea: text(2, 80),
+  state: text(2, 40),
+  areaIds: z.array(text(1, 128)).min(1).max(20).refine((items) => unique(items), "Duplicate area."),
+  kitchenAddress: text(5, 200),
+  cacNumber: nullableText(40).optional(),
+  bankName: text(2, 60),
+  accountNumber: z.string().regex(/^\d{10}$/, "Enter the 10-digit NUBAN account number."),
+  accountName: text(2, 80),
+  hygieneCertNumber: nullableText(60).optional(),
+});
+export type VendorApplicationInput = z.infer<typeof vendorApplicationInputSchema>;
+
+export const vendorApplicationStatusSchema = z.enum(["submitted", "approved", "rejected", "changes_requested"]);
+
+/** Bank details: only the last 4 digits ever leave the API. */
+export const vendorApplicationSchema = z.object({
+  id: z.string(),
+  vendorId: z.string(),
+  applicant: z.object({ id: z.string(), name: z.string() }),
+  kitchenName: z.string(),
+  category: z.string(),
+  publicArea: z.string(),
+  state: z.string(),
+  areaIds: z.array(z.string()),
+  status: vendorApplicationStatusSchema,
+  reviewNote: z.string().nullable(),
+  cacNumber: z.string().nullable(),
+  hygieneCertNumber: z.string().nullable(),
+  hygieneCertVerified: z.boolean(),
+  bankName: z.string().nullable(),
+  accountNumberLast4: z.string().nullable(),
+  accountName: z.string().nullable(),
+  submittedAt: isoDateTime,
+  reviewedAt: isoDateTime.nullable(),
+});
+export type VendorApplication = z.infer<typeof vendorApplicationSchema>;
+
+export const vendorApplicationReviewInputSchema = z.object({
+  decision: z.enum(["approve", "reject", "request_changes"]),
+  note: text(3, 1000),
+  hygieneCertVerified: z.boolean().optional(),
+});
+export type VendorApplicationReviewInput = z.infer<typeof vendorApplicationReviewInputSchema>;
+
+/* --------------------------------- Reviews --------------------------------- */
+
+export const reviewInputSchema = z.object({ rating: z.number().int().min(1).max(5), comment: text(0, 1000) });
+export type ReviewInput = z.infer<typeof reviewInputSchema>;
+
+export const publicReviewSchema = z.object({
+  id: z.string(),
+  /** First name + last initial only. */
+  authorName: z.string(),
+  rating: z.number().int().min(1).max(5),
+  comment: z.string(),
+  createdAt: isoDateTime,
+});
+export type PublicReview = z.infer<typeof publicReviewSchema>;
+
+export const vendorReviewsResponseSchema = z.object({
+  items: z.array(publicReviewSchema),
+  average: z.number().nullable(),
+  count: z.number().int().nonnegative(),
+});
+export type VendorReviewsResponse = z.infer<typeof vendorReviewsResponseSchema>;
+
+export const moderationReasonInputSchema = z.object({ reason: text(3, 500) });
+export type ModerationReasonInput = z.infer<typeof moderationReasonInputSchema>;
+
+/* ------------------------------ Support cases ------------------------------ */
+
+export const supportCategorySchema = z.enum(["payment", "order_issue", "delivery", "account", "other"]);
+export const supportCaseInputSchema = z.object({
+  orderId: text(1, 128).optional(),
+  category: supportCategorySchema,
+  message: text(10, 2000),
+});
+export type SupportCaseInput = z.infer<typeof supportCaseInputSchema>;
+
+export const supportResolutionSchema = z.enum(["refund_full", "refund_partial", "no_refund"]);
+export const supportCaseSchema = z.object({
+  id: z.string(),
+  orderId: z.string().nullable(),
+  orderReference: z.string().nullable(),
+  category: supportCategorySchema,
+  message: z.string(),
+  status: z.enum(["open", "resolved"]),
+  resolution: supportResolutionSchema.nullable(),
+  resolutionNote: z.string().nullable(),
+  refundId: z.string().nullable(),
+  createdAt: isoDateTime,
+  resolvedAt: isoDateTime.nullable(),
+});
+export type SupportCase = z.infer<typeof supportCaseSchema>;
+/** Admin list rows add the customer's display name. */
+export const adminSupportCaseSchema = supportCaseSchema.extend({ customerName: z.string() });
+export type AdminSupportCase = z.infer<typeof adminSupportCaseSchema>;
+
+export const supportResolveInputSchema = z
+  .object({
+    resolution: supportResolutionSchema,
+    amountKobo: z.number().int().positive().optional(),
+    note: text(3, 1000),
+    idempotencyKey: z.uuid(),
+  })
+  .refine((r) => (r.resolution === "refund_partial") === (r.amountKobo !== undefined), {
+    message: "amountKobo is required for a partial refund and only allowed then.",
+    path: ["amountKobo"],
+  });
+export type SupportResolveInput = z.infer<typeof supportResolveInputSchema>;
+
+/* ----------------------------- Account / admin ----------------------------- */
+
+export const profilePatchInputSchema = z
+  .object({ name: text(2, 80).optional(), email: z.email().max(200).nullable().optional() })
+  .refine((p) => p.name !== undefined || p.email !== undefined, "Nothing to update.");
+export type ProfilePatchInput = z.infer<typeof profilePatchInputSchema>;
+
+export const addressPatchInputSchema = z.object({ isDefault: z.literal(true) });
+export type AddressPatchInput = z.infer<typeof addressPatchInputSchema>;
+
+export const userStatusInputSchema = z.object({ status: z.enum(["active", "restricted"]), reason: text(3, 500) });
+export type UserStatusInput = z.infer<typeof userStatusInputSchema>;
+
+/* ===================== Phase 4 money/worker: notifications and payouts ===================== */
+
+export const notificationSchema = z.object({
+  id: z.string().min(1),
+  kind: z.enum(["order_paid", "order_update", "refund_processed"]),
+  title: z.string(),
+  body: z.string(),
+  orderId: z.string().nullable(),
+  readAt: isoDateTime.nullable(),
+  createdAt: isoDateTime,
+});
+export type Notification = z.infer<typeof notificationSchema>;
+
+/** GET /v1/notifications: the signed-in user's newest 50. POST /v1/notifications/:id/read → 204. */
+export const notificationsResponseSchema = z.object({ items: z.array(notificationSchema) });
+export type NotificationsResponse = z.infer<typeof notificationsResponseSchema>;
+
+/* Payouts are legal-gated (FEATURE_PAYOUTS, OD-1): every endpoint is 403 feature_disabled while off. */
+
+/** GET /v1/vendor/balance. available = owed on delivered orders not yet in a payout batch; pending = open orders. */
+export const vendorBalanceSchema = z.object({
+  currency: z.literal("NGN"),
+  availableKobo: kobo,
+  pendingKobo: kobo,
+  asOf: isoDateTime,
+});
+export type VendorBalance = z.infer<typeof vendorBalanceSchema>;
+
+export const payoutLineSchema = z.object({
+  id: z.string().min(1),
+  batchId: z.string().min(1),
+  vendorId: z.string().min(1),
+  amountKobo: kobo,
+  currency: z.literal("NGN"),
+  /** Drafts only until the settlement model is approved: no money moves. */
+  status: z.literal("draft"),
+  createdAt: isoDateTime,
+});
+export type PayoutLine = z.infer<typeof payoutLineSchema>;
+
+/** GET /v1/vendor/payouts. */
+export const payoutLinesResponseSchema = z.object({ items: z.array(payoutLineSchema) });
+export type PayoutLinesResponse = z.infer<typeof payoutLinesResponseSchema>;
+
+export const payoutBatchSchema = z.object({
+  id: z.string().min(1),
+  status: z.literal("draft"),
+  totalKobo: kobo,
+  currency: z.literal("NGN"),
+  createdAt: isoDateTime,
+  lines: z.array(payoutLineSchema),
+});
+export type PayoutBatch = z.infer<typeof payoutBatchSchema>;
+
+/** POST /v1/admin/payout-batches → 201 (new) or 200 (same idempotencyKey) `{ batch }`. */
+export const createPayoutBatchInputSchema = z.object({ idempotencyKey: z.uuid() });
+export type CreatePayoutBatchInput = z.infer<typeof createPayoutBatchInputSchema>;
+export const payoutBatchResponseSchema = z.object({ batch: payoutBatchSchema });
+export type PayoutBatchResponse = z.infer<typeof payoutBatchResponseSchema>;
+
+/** GET /v1/admin/payout-batches (newest first). Execute always returns 403 feature_disabled until OD-1. */
+export const payoutBatchesResponseSchema = z.object({ items: z.array(payoutBatchSchema) });
+export type PayoutBatchesResponse = z.infer<typeof payoutBatchesResponseSchema>;
+
+export const myVendorApplicationResponseSchema = z.object({ application: vendorApplicationSchema.nullable() });
+export type MyVendorApplicationResponse = z.infer<typeof myVendorApplicationResponseSchema>;
+export const vendorApplicationListResponseSchema = z.object({ items: z.array(vendorApplicationSchema) });
+export type VendorApplicationListResponse = z.infer<typeof vendorApplicationListResponseSchema>;

@@ -4,6 +4,7 @@ import type { Issue, Quote, QuoteInput } from "@mealhrs/contracts";
 import { getDb, dishesTable, mealDropsTable, type SelectedOptionSnapshot } from "../db/index";
 import { env } from "../env";
 import { resolveEligibility, type Eligibility } from "./eligibility";
+import { isOpenNow } from "./hours";
 
 export const OFFER_PREFIX = "offer-";
 export const MAX_TIP_KOBO = 5_000_000; // ₦50,000
@@ -27,9 +28,11 @@ export type PricedQuote = {
 };
 
 type Choice = { id: string; name: string; priceDeltaKobo: number; available: boolean };
-type Group = { id: string; name: string; required: boolean; selection: "single" | "multiple"; choices: Choice[] };
+type Group = { id: string; name: string; required: boolean; selection: "single" | "multiple"; maxSelect: number | null; choices: Choice[] };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+/** Stored JSON text field: strings and numbers only, never "[object Object]". */
+const text = (v: unknown): string => (typeof v === "string" || typeof v === "number" ? String(v) : "");
 
 /** Option groups are stored as JSON in the dish row; price deltas are whole naira (`priceDelta.amount`) or `priceDeltaKobo`. */
 export function parseOptionGroups(raw: string): Group[] {
@@ -41,14 +44,15 @@ export function parseOptionGroups(raw: string): Group[] {
   }
   if (!Array.isArray(value)) return [];
   return value.filter(isRecord).map((g) => ({
-    id: String(g.id ?? ""),
-    name: String(g.name ?? ""),
+    id: text(g.id),
+    name: text(g.name),
     required: g.required === true,
     selection: g.selection === "multiple" ? "multiple" : "single",
+    maxSelect: typeof g.maxSelect === "number" && g.maxSelect > 0 ? g.maxSelect : null,
     choices: (Array.isArray(g.choices) ? g.choices : []).filter(isRecord).map((c) => {
       const naira = isRecord(c.priceDelta) && typeof c.priceDelta.amount === "number" ? c.priceDelta.amount : 0;
       const kobo = typeof c.priceDeltaKobo === "number" ? c.priceDeltaKobo : Math.round(naira * 100);
-      return { id: String(c.id ?? ""), name: String(c.name ?? ""), priceDeltaKobo: kobo, available: c.available !== false };
+      return { id: text(c.id), name: text(c.name), priceDeltaKobo: kobo, available: c.available !== false };
     }),
   }));
 }
@@ -60,7 +64,12 @@ export function parseOptionGroups(raw: string): Group[] {
 export async function priceQuote(input: QuoteInput, now: Date = new Date()): Promise<PricedQuote> {
   const db = getDb();
   const issues: Issue[] = [];
-  const eligibility = await resolveEligibility(input.vendorId, input.areaId, input.fulfillmentMode, input.orderingMode);
+  const resolved = await resolveEligibility(input.vendorId, input.areaId, input.fulfillmentMode, input.orderingMode);
+  // Immediate orders need the kitchen open now; kitchens without hours count as open.
+  const eligibility: Eligibility =
+    input.orderingMode !== "meal_drop" && resolved.status !== "closed" && !(await isOpenNow(input.vendorId, now))
+      ? { ...resolved, status: "closed", reason: "This kitchen is closed right now." }
+      : resolved;
 
   if (eligibility.status === "closed") issues.push({ code: "vendor_paused", message: eligibility.reason ?? "Kitchen closed." });
   else if (eligibility.status !== "eligible") {
@@ -121,6 +130,9 @@ export async function priceQuote(input: QuoteInput, now: Date = new Date()): Pro
       const picked = group.choices.filter((c) => chosen.includes(c.id)).length;
       if (group.required && picked === 0) optionIssue = `Choose ${group.name.toLowerCase()} for ${dish.name}.`;
       if (group.selection === "single" && picked > 1) optionIssue = `Choose one ${group.name.toLowerCase()} for ${dish.name}.`;
+      if (group.maxSelect !== null && picked > group.maxSelect) {
+        optionIssue = `Choose up to ${group.maxSelect} ${group.name.toLowerCase()} for ${dish.name}.`;
+      }
     }
     if (optionIssue) return void issues.push({ code: "unavailable", offerId, message: optionIssue });
 

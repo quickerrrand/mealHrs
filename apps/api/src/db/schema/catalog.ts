@@ -10,11 +10,12 @@ export const dishesTable = pgTable("dishes", {
   category: text("category").notNull(),
   priceKobo: bigint("price_kobo", { mode: "number" }).notNull(),
   imageUrl: text("image_url").notNull(),
-  allergens: text("allergens").notNull().default("[]"),
+  allergens: text("allergens"), // JSON array; NULL = not declared (0020)
   optionGroups: text("option_groups").notNull().default("[]"),
   isAvailable: boolean("is_available").notNull().default(true),
   // M-19: blocked at quote time while FEATURE_RESTRICTED_GOODS is off (0010_catalog_kobo.sql).
   restricted: boolean("restricted").notNull().default(false),
+  archivedAt: timestamp("archived_at", { withTimezone: true }), // soft delete (0020); archived dishes are never public
 });
 
 export const mealDropsTable = pgTable("meal_drops", {
@@ -28,5 +29,5 @@ export const mealDropsTable = pgTable("meal_drops", {
   portionsMax: integer("portions_max").notNull(),
   portionsReserved: integer("portions_reserved").notNull().default(0), // CHECK <= portions_max
   maxPerOrder: integer("max_per_order").notNull().default(4),
-  status: text("status").notNull().default("open"), // 'scheduled' | 'open' | 'locked' | 'completed'
+  status: text("status").notNull().default("open"), // CHECK: 'scheduled' | 'open' | 'locked' | 'completed' | 'cancelled'
 });

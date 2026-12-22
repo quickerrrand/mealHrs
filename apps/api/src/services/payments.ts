@@ -120,9 +120,12 @@ export async function markPaid(
       currency: order.currency,
       memo,
     });
+    // Commission on the food subtotal (COMMISSION_BPS, 0 until owner decision OD-2); the rest is owed to the kitchen.
+    const commissionKobo = Math.floor((order.subtotalKobo * env.COMMISSION_BPS) / 10_000);
     const entries = [
       entry("provider_clearing", "debit", order.totalKobo, `Payment ${reference}`),
-      entry("vendor_payable", "credit", order.subtotalKobo, "Food subtotal"),
+      entry("vendor_payable", "credit", order.subtotalKobo - commissionKobo, "Food subtotal less commission"),
+      entry("platform_commission", "credit", commissionKobo, "Commission"),
       entry("delivery_payable", "credit", order.deliveryFeeKobo, "Delivery fee"),
       entry("platform_revenue", "credit", order.serviceFeeKobo, "Service fee"),
       entry("tips_payable", "credit", order.tipKobo, "Tip for the kitchen"),

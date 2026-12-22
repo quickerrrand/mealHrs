@@ -1,5 +1,6 @@
 import type { dishesTable, vendorsTable } from "../db/index";
 import { asDishId, asOfferId, asVendorId, ngn, type DishOptionGroup, type Vendor } from "@mealhrs/domain";
+import { parseOptionGroups } from "../services/pricing";
 
 /** L-1: JSON stored as text. A corrupt row yields [] instead of a 500. */
 export function parseJsonArray<T = unknown>(text: string | null | undefined): T[] {
@@ -45,8 +46,14 @@ export function toPublicDish(dish: typeof dishesTable.$inferSelect) {
     description: dish.description,
     category: dish.category,
     imageUrl: dish.imageUrl,
-    allergens: parseJsonArray<string>(dish.allergens),
-    optionGroups: parseJsonArray<DishOptionGroup>(dish.optionGroups),
+    allergens: parseJsonArray<string>(dish.allergens), // NULL (not declared) → []; the domain has no "unknown" yet
+    // Stored kobo deltas → display naira at the edge (same parser as the quote).
+    optionGroups: parseOptionGroups(dish.optionGroups).map(
+      (g): DishOptionGroup => ({
+        ...g,
+        choices: g.choices.map((c) => ({ id: c.id, name: c.name, priceDelta: ngn(c.priceDeltaKobo / 100), available: c.available })),
+      }),
+    ),
   };
 }
 

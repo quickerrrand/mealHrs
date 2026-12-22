@@ -1,6 +1,8 @@
 import { sql } from "drizzle-orm";
 import { runMigrations } from "./migrate";
 import { env, type Env } from "../env";
+import { encryptAccountNumber } from "../services/crypto";
+import { recomputeVendorRating } from "../services/reviews";
 import {
   getDb,
   orderItemsTable,
@@ -13,6 +15,12 @@ import {
   ordersTable,
   coverageHubsTable,
   auditLogsTable,
+  vendorOperatingHoursTable,
+  vendorApplicationsTable,
+  reviewsTable,
+  supportCasesTable,
+  savedPostsTable,
+  vendorFollowsTable,
 } from "./index";
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]", "postgres", "db"]);
@@ -106,8 +114,6 @@ export async function seedDatabase() {
       state: "Lagos",
       category: "Nigerian kitchen",
       verified: true,
-      rating: "4.8",
-      reviewCount: 86,
       avatarUrl: "/assets/hero-jollof.png",
       coverUrl: "/assets/hero-jollof.png",
       acceptsOrders: true,
@@ -115,7 +121,7 @@ export async function seedDatabase() {
       status: "approved",
       cacNumber: "RC-1849201",
       bankName: "Access Bank",
-      accountNumber: "0123456789",
+      ...encryptAccountNumber("vendor-amaka", "0123456789"),
       accountName: "Amaka's Kitchen Ent",
       kitchenAddress: "14 Governor Road, Ikotun, Lagos",
     },
@@ -129,8 +135,6 @@ export async function seedDatabase() {
       state: "Lagos",
       category: "Soups & swallow",
       verified: true,
-      rating: "4.7",
-      reviewCount: 52,
       avatarUrl: "/assets/egusi-pounded-yam.png",
       coverUrl: "/assets/egusi-pounded-yam.png",
       acceptsOrders: true,
@@ -138,7 +142,7 @@ export async function seedDatabase() {
       status: "approved",
       cacNumber: "BN-982143",
       bankName: "Guaranty Trust Bank",
-      accountNumber: "0234567891",
+      ...encryptAccountNumber("vendor-mama-k", "0234567891"),
       accountName: "Mama Kemi Soups",
       kitchenAddress: "8 College Road, Egbe, Lagos",
     },
@@ -152,8 +156,6 @@ export async function seedDatabase() {
       state: "Lagos",
       category: "Bakery",
       verified: true,
-      rating: "4.9",
-      reviewCount: 41,
       avatarUrl: "/assets/bakery-drop.png",
       coverUrl: "/assets/bakery-drop.png",
       acceptsOrders: true,
@@ -161,7 +163,7 @@ export async function seedDatabase() {
       status: "approved",
       cacNumber: "RC-772109",
       bankName: "Zenith Bank",
-      accountNumber: "0345678912",
+      ...encryptAccountNumber("vendor-butter-crumb", "0345678912"),
       accountName: "Butter & Crumb Artisan Bakeries",
       kitchenAddress: "21 Adeniran Ogunsanya, Surulere, Lagos",
     },
@@ -175,8 +177,6 @@ export async function seedDatabase() {
       state: "Abuja (FCT)",
       category: "Grills & Suya",
       verified: true,
-      rating: "4.9",
-      reviewCount: 64,
       avatarUrl: "/assets/hero-jollof.png",
       coverUrl: "/assets/hero-jollof.png",
       acceptsOrders: true,
@@ -184,7 +184,7 @@ export async function seedDatabase() {
       status: "approved",
       cacNumber: "RC-223410",
       bankName: "United Bank for Africa",
-      accountNumber: "1029384756",
+      ...encryptAccountNumber("vendor-royal-suya", "1029384756"),
       accountName: "Royal Suya & Spices Ltd",
       kitchenAddress: "Plot 12 Adetokunbo Ademola Crescent, Wuse 2, Abuja",
     },
@@ -198,8 +198,6 @@ export async function seedDatabase() {
       state: "Rivers",
       category: "Bole & Seafood",
       verified: true,
-      rating: "4.8",
-      reviewCount: 39,
       avatarUrl: "/assets/egusi-pounded-yam.png",
       coverUrl: "/assets/egusi-pounded-yam.png",
       acceptsOrders: true,
@@ -207,7 +205,7 @@ export async function seedDatabase() {
       status: "approved",
       cacNumber: "RC-334190",
       bankName: "Stanbic IBTC",
-      accountNumber: "3049586712",
+      ...encryptAccountNumber("vendor-garden-city", "3049586712"),
       accountName: "Garden City Delicacies",
       kitchenAddress: "5 Tombia Street, Old GRA, Port Harcourt",
     },
@@ -221,8 +219,6 @@ export async function seedDatabase() {
       state: "Oyo",
       category: "Amala & Abula",
       verified: true,
-      rating: "4.9",
-      reviewCount: 112,
       avatarUrl: "/assets/hero-jollof.png",
       coverUrl: "/assets/hero-jollof.png",
       acceptsOrders: true,
@@ -230,7 +226,7 @@ export async function seedDatabase() {
       status: "approved",
       cacNumber: "RC-441098",
       bankName: "Wema Bank",
-      accountNumber: "4059687123",
+      ...encryptAccountNumber("vendor-amala-skye", "4059687123"),
       accountName: "Oyo Heritage Foods Ltd",
       kitchenAddress: "14 Secretariat Road, Bodija, Ibadan",
     },
@@ -495,6 +491,64 @@ export async function seedDatabase() {
     },
   ]);
 
+  // 8b. Completed (delivered) orders: verified purchases that carry the seeded reviews.
+  const DAY = 24 * 60 * 60 * 1000;
+  const delivered = [
+    { id: "order-mh-20470", ref: "MH-20470", customer: "customer-teni", name: "Teni Adebayo", phone: 1, vendor: "vendor-amaka", vendorName: "Amaka's Kitchen", dish: "dish-jollof-chicken", dishName: "Smoky Party Jollof & Grilled Chicken", unit: 450_000, mode: "delivery" as const, daysAgo: 9 },
+    { id: "order-mh-20471", ref: "MH-20471", customer: "customer-chidera", name: "Chidera Okafor", phone: 2, vendor: "vendor-amaka", vendorName: "Amaka's Kitchen", dish: "dish-jollof-chicken", dishName: "Smoky Party Jollof & Grilled Chicken", unit: 450_000, mode: "delivery" as const, daysAgo: 6 },
+    { id: "order-mh-20472", ref: "MH-20472", customer: "customer-chidera", name: "Chidera Okafor", phone: 2, vendor: "vendor-mama-k", vendorName: "Mama K's Soups", dish: "dish-egusi-pounded-yam", dishName: "Rich Egusi Soup & Hot Pounded Yam", unit: 520_000, mode: "delivery" as const, daysAgo: 4 },
+    // Delivered but not yet reviewed: the customer can leave a review in the demo.
+    { id: "order-mh-20473", ref: "MH-20473", customer: "customer-teni", name: "Teni Adebayo", phone: 1, vendor: "vendor-butter-crumb", vendorName: "Butter & Crumb", dish: "dish-artisan-sourdough", dishName: "Slow-Fermented Artisan Sourdough", unit: 380_000, mode: "pickup" as const, daysAgo: 2 },
+  ];
+  await db.insert(ordersTable).values(
+    delivered.map((o) => {
+      const deliveryFeeKobo = o.mode === "delivery" ? 80_000 : 0;
+      return {
+        id: o.id,
+        reference: o.ref,
+        customerId: o.customer,
+        vendorId: o.vendor,
+        vendorName: o.vendorName,
+        fulfillmentMode: o.mode,
+        orderStatus: "ready" as const,
+        fulfillmentStatus: "delivered" as const,
+        paymentStatus: "paid" as const,
+        subtotalKobo: o.unit,
+        deliveryFeeKobo,
+        serviceFeeKobo: 30_000,
+        totalKobo: o.unit + deliveryFeeKobo + 30_000,
+        deliveryAddress: o.mode === "delivery" ? "12 Community Road, Ikotun, Lagos" : null,
+        customerName: o.name,
+        customerPhone: testPhone(o.phone),
+        paymentProvider: "simulator" as const,
+        paymentReference: `seed-ref-${o.ref.slice(3)}`,
+        createdAt: new Date(Date.now() - o.daysAgo * DAY),
+      };
+    }),
+  );
+  await db.insert(orderItemsTable).values(
+    delivered.map((o) => ({ orderId: o.id, offerId: `offer-${o.dish}`, dishId: o.dish, name: o.dishName, quantity: 1, unitKobo: o.unit, lineKobo: o.unit })),
+  );
+
+  // 8c. Verified-purchase reviews; vendors.rating / review_count are computed from them (never hard-coded).
+  await db.insert(reviewsTable).values([
+    { createdAt: new Date(Date.now() - 8 * DAY), id: "review-seed-1", orderId: "order-mh-20470", vendorId: "vendor-amaka", customerId: "customer-teni", rating: 5, comment: "Smoky and well seasoned. Arrived hot." },
+    { createdAt: new Date(Date.now() - 5 * DAY), id: "review-seed-2", orderId: "order-mh-20471", vendorId: "vendor-amaka", customerId: "customer-chidera", rating: 4, comment: "Great jollof, chicken could be bigger." },
+    { createdAt: new Date(Date.now() - 3 * DAY), id: "review-seed-3", orderId: "order-mh-20472", vendorId: "vendor-mama-k", customerId: "customer-chidera", rating: 5, comment: "Proper egusi. Will order again." },
+  ]);
+  for (const vendorId of ["vendor-amaka", "vendor-mama-k"]) await recomputeVendorRating(db, vendorId);
+
+  // 8d. Saves/follows and a support case.
+  await db.insert(vendorFollowsTable).values({ userId: "customer-teni", vendorId: "vendor-amaka" });
+  await db.insert(savedPostsTable).values({ userId: "customer-teni", postId: "post-vendor-mama-k" });
+  await db.insert(supportCasesTable).values({
+    id: "case-seed-1",
+    userId: "customer-chidera",
+    orderId: "order-mh-20482",
+    category: "delivery",
+    message: "The rider called but could not find the gate. Please advise on the delivery time.",
+  });
+
   // 9. Seed Coverage Hubs Directory
   await db.insert(coverageHubsTable).values([
     {
@@ -561,6 +615,39 @@ export async function seedDatabase() {
       isAutoDiscovered: false,
     },
   ]);
+
+  // 9b. Weekly hours (Africa/Lagos): Amala Skye 07:00–22:00, closed Sundays. Other kitchens have no hours set (= no limit).
+  await db.insert(vendorOperatingHoursTable).values(
+    [0, 1, 2, 3, 4, 5, 6].map((day) => ({ vendorId: "vendor-amala-skye", day, openTime: "07:00", closeTime: "22:00", closed: day === 0 })),
+  );
+
+  // 9c. A kitchen application awaiting admin review (applicant: a reserved test number; not public until approved).
+  await db.insert(usersTable).values({ id: "customer-bisi", name: "Bisi Lawal", phone: testPhone(6), role: "customer", status: "active" });
+  await db.insert(vendorsTable).values({
+    id: "vendor-bisi-bowls",
+    slug: "bisi-bowls",
+    name: "Bisi's Bowls",
+    handle: "@bisi-bowls",
+    description: "",
+    publicArea: "Surulere, Lagos",
+    state: "Lagos",
+    category: "Rice bowls",
+    avatarUrl: "",
+    coverUrl: "",
+    status: "pending_review",
+    verified: false,
+    bankName: "Access Bank",
+    ...encryptAccountNumber("vendor-bisi-bowls", "0000000017"),
+    accountName: "Bisi Lawal",
+    kitchenAddress: "3 Test Close, Surulere, Lagos",
+    hygieneCertNumber: "TEST-HYG-0001",
+  });
+  await db.insert(vendorApplicationsTable).values({
+    id: "application-seed-bisi",
+    userId: "customer-bisi",
+    vendorId: "vendor-bisi-bowls",
+    areaIds: ["area-surulere"],
+  });
 
   // 10. Seed Audit Logs
   await db.insert(auditLogsTable).values([

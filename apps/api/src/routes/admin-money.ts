@@ -23,7 +23,7 @@ export async function adminMoneyRoutes(app: FastifyInstance) {
     } catch (err) {
       return sendFailure(reply, err);
     }
-    // shortcut: kicks the outbox inline because no worker process exists yet; retries need a scheduled processOutbox().
+    // Kicks the outbox now for a fast answer; the worker (src/worker.ts) retries anything that fails.
     await processOutbox().catch((err: unknown) => req.log.error({ err }, "outbox run failed"));
     const refund: typeof refundsTable.$inferSelect = one(await getDb().select().from(refundsTable).where(eq(refundsTable.id, refundId)).limit(1));
     const body: RefundResponse = { refund: { id: refund.id, status: refund.status, amountKobo: refund.amountKobo } };

@@ -8,6 +8,7 @@ import {
   orderEventsTable,
   orderItemsTable,
   ordersTable,
+  outboxTable,
   paymentsTable,
   usersTable,
   vendorsTable,
@@ -166,13 +167,6 @@ async function existingCheckout(userId: string, idempotencyKey: string): Promise
   return { status: 200, order, payment: { provider: payment.provider, authorizationUrl: payment.authorizationUrl, reference: payment.reference } };
 }
 
-const isUniqueViolation = (err: unknown): boolean => {
-  for (let e: unknown = err; e; e = (e as { cause?: unknown }).cause) {
-    if ((e as { code?: unknown }).code === "23505") return true;
-  }
-  return false;
-};
-
 /**
  * Creates a pending order from a server quote, reserves Meal Drop portions in the same transaction, then starts
  * payment. Same user + idempotencyKey returns the same order. Never returns a fabricated payment URL.
@@ -268,11 +262,10 @@ export async function checkout(input: CheckoutInput, user: AuthUser): Promise<Ch
       await tx.insert(paymentsTable).values({ orderId, provider: mode, reference: paymentReference, amountKobo: q.totalKobo });
     });
   } catch (err) {
-    // Lost an idempotency race: return the order the other request created.
-    if (isUniqueViolation(err)) {
-      const raced = await existingCheckout(user.id, input.idempotencyKey);
-      if (raced) return raced;
-    }
+    // Lost an idempotency race: return the order the other request created. The loser can fail on the unique key,
+    // or earlier on the Meal Drop reservation (the winner took the last portions), so re-check on any failure.
+    const raced = await existingCheckout(user.id, input.idempotencyKey);
+    if (raced) return raced;
     throw err;
   }
 
@@ -335,6 +328,8 @@ export async function applyVendorEvent(orderId: string, event: VendorOrderEvent,
     if (updated.length === 0) throw new ApiFailure("conflict", "This order changed; refresh and try again.");
 
     await tx.insert(orderEventsTable).values({ orderId: order.id, type: event, detail: next.label, actorId: user.id, actorRole: user.role });
+    // Each vendor event can happen once per order, so the dedupe key is stable (customer notification, EG-16).
+    await tx.insert(outboxTable).values({ kind: "order.transition", dedupeKey: `order.transition:${order.id}:${event}`, payload: { orderId: order.id, event } });
     if (event === "reject") {
       await releaseMealDrop(tx, order);
       await createRefundInTx(tx, order, {
@@ -346,7 +341,7 @@ export async function applyVendorEvent(orderId: string, event: VendorOrderEvent,
       });
     }
   });
-  // shortcut: runs the refund inline because no outbox worker process exists yet; failures retry on the next run.
+  // Runs the refund now for a fast answer; the worker retries anything that fails.
   if (event === "reject") await processOutbox().catch(() => undefined);
   const row: OrderRow = one(await db.select().from(ordersTable).where(eq(ordersTable.id, orderId)).limit(1));
   return one(await toOrderDtos([row], user.role === "admin" ? "admin" : "vendor"));

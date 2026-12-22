@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import * as api from "./api";
 import {
   adminRefundInputSchema,
   apiErrorSchema,
@@ -128,5 +129,30 @@ describe("payment, vendor and admin contracts", () => {
     expect(killswitchInputSchema.safeParse({ enabled: true, reason: "Payment outage" }).success).toBe(true);
     expect(killswitchInputSchema.safeParse({ enabled: true }).success).toBe(false);
     expect(platformStatusSchema.safeParse({ checkoutFrozen: false, reason: null, updatedAt: "2026-12-22T10:00:00.000Z" }).success).toBe(true);
+  });
+});
+
+describe("phase 4 feature contracts", () => {
+  it("dish input: integer kobo, unique options, maxSelect within options, null allergens", () => {
+    const dish = {
+      name: "Jollof", description: "", category: "Rice", priceKobo: 450_000, imageUrl: "https://cdn.example.com/a.jpg", allergens: null,
+      optionGroups: [{ name: "Protein", required: true, maxSelect: 1, options: [{ name: "Beef", priceDeltaKobo: 0 }] }],
+    };
+    expect(api.vendorDishInputSchema.safeParse(dish).success).toBe(true);
+    expect(api.vendorDishInputSchema.safeParse({ ...dish, priceKobo: 1.5 }).success).toBe(false);
+    const dup = { name: "P", required: false, maxSelect: 1, options: [{ name: "A", priceDeltaKobo: 0 }, { name: "a", priceDeltaKobo: 0 }] };
+    expect(api.vendorDishInputSchema.safeParse({ ...dish, optionGroups: [dup] }).success).toBe(false);
+    expect(api.vendorDishPatchSchema.safeParse({}).success).toBe(true);
+  });
+  it("hours, application, support resolution and profile rules", () => {
+    expect(api.operatingHoursSchema.safeParse({ days: [{ day: 1, open: "24:00", close: "10:00", closed: false }], specialClosureNote: null }).success).toBe(false);
+    expect(api.vendorApplicationInputSchema.shape.accountNumber.safeParse("012345678").success).toBe(false);
+    const resolve = { resolution: "refund_partial", note: "Missing item", idempotencyKey: uuid };
+    expect(api.supportResolveInputSchema.safeParse(resolve).success).toBe(false);
+    expect(api.supportResolveInputSchema.safeParse({ ...resolve, amountKobo: 100 }).success).toBe(true);
+    expect(api.profilePatchInputSchema.safeParse({}).success).toBe(false);
+    expect(api.addressPatchInputSchema.safeParse({ isDefault: false }).success).toBe(false);
+    // Bank details on the wire: only last4.
+    expect(Object.keys(api.vendorApplicationSchema.shape)).not.toContain("accountNumber");
   });
 });

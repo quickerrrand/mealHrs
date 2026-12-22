@@ -1,6 +1,6 @@
 import type { Dish, MenuOffer } from "./catalog";
 import type { Order } from "./commerce";
-import { asAreaId, type AreaId, type VendorId } from "./ids";
+import { asAreaId, type AreaId } from "./ids";
 import type { MealDrop } from "./meal-drop";
 import type { Money } from "./money";
 import type { SocialPost } from "./social";

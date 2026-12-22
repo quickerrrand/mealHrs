@@ -57,14 +57,19 @@ describe("API End-to-End Endpoint Verification", () => {
     expect(JSON.parse(resNearMe.body).items.length).toBe(0);
   });
 
-  it("GET /v1/discovery/saved-posts & followed-vendors: no invented bookmarks (no saves/follows backend yet)", async () => {
+  it("GET /v1/discovery/saved-posts & followed-vendors: only the signed-in user's own saves/follows", async () => {
     for (const url of ["/v1/discovery/saved-posts", "/v1/discovery/followed-vendors"]) {
       const anon = await app.inject({ method: "GET", url });
       expect(anon.statusCode).toBe(200);
       expect(anon.json()).toEqual([]);
-      const signedIn = await app.inject({ method: "GET", url, headers: await authHeaderFor("customer-teni") });
-      expect(signedIn.json()).toEqual([]);
+      const other = await app.inject({ method: "GET", url, headers: await authHeaderFor("customer-chidera") });
+      expect(other.json()).toEqual([]);
     }
+    const teni = await authHeaderFor("customer-teni");
+    const saved = await app.inject({ method: "GET", url: "/v1/discovery/saved-posts", headers: teni });
+    expect(saved.json().map((item: { post: { id: string } }) => item.post.id)).toEqual(["post-vendor-mama-k"]);
+    const followed = await app.inject({ method: "GET", url: "/v1/discovery/followed-vendors", headers: teni });
+    expect(followed.json().map((v: { id: string }) => v.id)).toEqual(["vendor-amaka"]);
   });
 
   it("GET /v1/discovery/search: searches across vendors and menu dishes", async () => {

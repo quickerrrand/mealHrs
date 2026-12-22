@@ -34,6 +34,8 @@ async function statusResponse(reference: string, reply: FastifyReply) {
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+/** Untrusted webhook ids: strings and numbers only, so distinct events never share "[object Object]". */
+const scalar = (v: unknown): string => (typeof v === "string" || typeof v === "number" ? String(v) : "");
 
 export async function paymentsRoutes(app: FastifyInstance) {
   /**
@@ -101,7 +103,7 @@ export async function paymentsRoutes(app: FastifyInstance) {
     const payload: unknown = req.body;
     const event = isRecord(payload) && typeof payload.event === "string" ? payload.event : "";
     const data = isRecord(payload) && isRecord(payload.data) ? payload.data : {};
-    const eventId = `${event}:${String(data.id ?? data.reference ?? "")}`;
+    const eventId = `${event}:${scalar(data.id) || scalar(data.reference)}`;
 
     if (event === "charge.success" && typeof data.reference === "string" && data.status === "success") {
       const result = await markPaid(data.reference, {
@@ -113,9 +115,9 @@ export async function paymentsRoutes(app: FastifyInstance) {
       });
       return { received: true, result };
     }
-    if ((event === "refund.processed" || event === "refund.failed") && data.id !== undefined) {
+    if ((event === "refund.processed" || event === "refund.failed") && scalar(data.id)) {
       const applied = await applyRefundOutcome(
-        { providerRefundId: String(data.id) },
+        { providerRefundId: scalar(data.id) },
         event === "refund.processed" ? "processed" : "failed",
         { provider: "paystack", providerEventId: eventId, eventType: event },
       );

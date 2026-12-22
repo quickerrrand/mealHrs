@@ -11,7 +11,8 @@ import {
 } from "../db/index";
 import { env } from "../env";
 import { ApiFailure, one } from "./errors";
-import { audit, paystackRequest, recordPaymentEvent, type ProviderEvent, type Tx } from "./payments";
+import { notifyFromOutbox } from "./notifications";
+import { audit, paystackRequest, recordPaymentEvent, type PaystackTransaction, type ProviderEvent, type Tx } from "./payments";
 
 type Refund = typeof refundsTable.$inferSelect;
 type Order = typeof ordersTable.$inferSelect;
@@ -110,6 +111,11 @@ export async function applyRefundOutcome(
         { ...base, account: "refunds_clearing", direction: "debit", memo: `Refund ${refund.id}` },
         { ...base, account: "provider_clearing", direction: "credit", memo: `Refund ${refund.id}` },
       ]);
+      await tx.insert(outboxTable).values({
+        kind: "refund.processed",
+        dedupeKey: `refund.processed:${refund.id}`,
+        payload: { orderId: order.id, refundId: refund.id, amountKobo: String(refund.amountKobo) },
+      });
     }
     const { open }: { open: number | string } = one(await tx
       .select({ open: sql<number>`count(*)` })
@@ -158,27 +164,52 @@ async function executeRefund(row: OutboxRow) {
     });
     return;
   }
-  // shortcut: Paystack /refund has no idempotency key; a crash between this call and the update below could submit
-  // twice (Paystack rejects over-refunds). Look up GET /refund?transaction= before retrying when volume grows.
-  const data = await paystackRequest<{ id: number | string }>("/refund", {
-    method: "POST",
-    body: { transaction: order.paymentReference, amount: refund.amountKobo, currency: "NGN" },
-  });
+  // EG-9: Paystack /refund has no idempotency key, so a crash after submitting could refund twice on retry.
+  // Adopt a refund that already exists for this transaction (ours by note, or an unclaimed one of the same amount).
+  const note = `mealhrs-refund:${refund.id}`;
+  const txn = await paystackRequest<PaystackTransaction>(`/transaction/verify/${encodeURIComponent(order.paymentReference ?? "")}`);
+  const existing = await paystackRequest<PaystackRefund[]>(`/refund?transaction=${encodeURIComponent(String(txn.id))}`);
+  const claimed: { id: string | null }[] = existing.length
+    ? await db
+        .select({ id: refundsTable.providerRefundId })
+        .from(refundsTable)
+        .where(inArray(refundsTable.providerRefundId, existing.map((r) => String(r.id))))
+    : [];
+  const taken = new Set(claimed.map((c) => c.id));
+  const adopt = existing.find(
+    (r) => r.status !== "failed" && !taken.has(String(r.id)) && (r.merchant_note === note || Number(r.amount) === refund.amountKobo),
+  );
+  const providerRefund =
+    adopt ??
+    (await paystackRequest<PaystackRefund>("/refund", {
+      method: "POST",
+      body: { transaction: order.paymentReference, amount: refund.amountKobo, currency: "NGN", merchant_note: note },
+    }));
   await db
     .update(refundsTable)
-    .set({ status: "processing", providerRefundId: String(data.id), updatedAt: new Date() })
+    .set({ status: "processing", providerRefundId: String(providerRefund.id), updatedAt: new Date() })
     .where(and(eq(refundsTable.id, refund.id), eq(refundsTable.status, "pending")));
+  // An adopted refund may already be final, and its webhook may have arrived before we knew its id.
+  if (adopt?.status === "processed") {
+    await applyRefundOutcome({ refundId: refund.id }, "processed", {
+      provider: "paystack",
+      providerEventId: `refund.adopted:${adopt.id}`,
+      eventType: "refund.processed",
+    });
+  }
 }
+
+type PaystackRefund = { id: number | string; amount?: number; status?: string; merchant_note?: string | null };
 
 async function handle(row: OutboxRow) {
   if (row.kind === "refund.execute") return executeRefund(row);
-  // order.paid: no notification channel exists yet; the row records that the kitchen should be told.
+  await notifyFromOutbox(row);
 }
 
 /**
  * Claims due outbox rows (pending, or processing with a stale lock after a crash), runs them, and marks them
  * done; failures are retried with backoff up to MAX_ATTEMPTS. Safe to run from several workers.
- * shortcut: no scheduler calls this yet; run it from a cron/worker process when deploying.
+ * The worker (src/worker.ts) runs it every WORKER_INTERVAL_MS.
  */
 export async function processOutbox(limit = 20): Promise<{ done: number; failed: number }> {
   const db = getDb();

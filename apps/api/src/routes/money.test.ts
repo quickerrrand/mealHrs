@@ -70,7 +70,7 @@ describe("money and order domain", () => {
   const place = async (over: Json = {}, user = "customer-teni") => {
     const res = await post("/v1/orders/checkout", checkoutBody(over), user);
     expect(res.statusCode, res.body).toBe(201);
-    return res.json() as Json;
+    return res.json<Json>();
   };
   const orderRow = async (reference: string) =>
     (await db().select().from(ordersTable).where(eq(ordersTable.paymentReference, reference)))[0] as typeof ordersTable.$inferSelect;
@@ -96,7 +96,7 @@ describe("money and order domain", () => {
   it("quotes from DB prices in kobo and ignores client totals (C-3)", async () => {
     const res = await post("/v1/checkout/quote", { ...checkoutBody(), totalKobo: 1, unitKobo: 1 });
     expect(res.statusCode).toBe(200);
-    const quote = res.json() as Json;
+    const quote = res.json<Json>();
     expect(quote.lines[0]).toMatchObject({ unitKobo: 450_000, lineKobo: 900_000, quantity: 2 });
     expect(quote).toMatchObject({ subtotalKobo: 900_000, deliveryFeeKobo: 80_000, serviceFeeKobo: 30_000, tipKobo: 0, totalKobo: 1_010_000 });
     expect(quote.eligibility.status).toBe("eligible");
@@ -104,14 +104,14 @@ describe("money and order domain", () => {
   });
 
   it("reports wrong vendor, outside area, unknown offers and invalid input", async () => {
-    const wrong = (await post("/v1/checkout/quote", checkoutBody({ items: [{ offerId: "offer-dish-suya-platter", quantity: 1 }] }))).json() as Json;
+    const wrong = (await post("/v1/checkout/quote", checkoutBody({ items: [{ offerId: "offer-dish-suya-platter", quantity: 1 }] }))).json<Json>();
     expect(wrong.issues.map((i: Json) => i.code)).toContain("wrong_vendor");
 
-    const outside = (await post("/v1/checkout/quote", checkoutBody({ areaId: "area-ikeja" }))).json() as Json;
+    const outside = (await post("/v1/checkout/quote", checkoutBody({ areaId: "area-ikeja" }))).json<Json>();
     expect(outside.eligibility.status).toBe("outside_area");
     expect(outside.issues.map((i: Json) => i.code)).toContain("not_eligible");
 
-    const unknown = (await post("/v1/checkout/quote", checkoutBody({ items: [{ offerId: "offer-nope", quantity: 1 }] }))).json() as Json;
+    const unknown = (await post("/v1/checkout/quote", checkoutBody({ items: [{ offerId: "offer-nope", quantity: 1 }] }))).json<Json>();
     expect(unknown.issues[0].code).toBe("unavailable");
 
     const bad = await post("/v1/checkout/quote", { vendorId: "vendor-amaka" });
@@ -121,27 +121,27 @@ describe("money and order domain", () => {
 
   it("enforces minimum order, paused kitchens, pickup-only kitchens and restricted goods (H-13, M-19)", async () => {
     await db().update(vendorDeliveryZonesTable).set({ minimumOrderKobo: 2_000_000 }).where(eq(vendorDeliveryZonesTable.id, "zone-amaka-egbe"));
-    const below = (await post("/v1/checkout/quote", checkoutBody({ areaId: "area-egbe" }))).json() as Json;
+    const below = (await post("/v1/checkout/quote", checkoutBody({ areaId: "area-egbe" }))).json<Json>();
     expect(below.eligibility.status).toBe("below_minimum");
 
     await db().update(vendorsTable).set({ acceptsOrders: false }).where(eq(vendorsTable.id, "vendor-garden-city"));
     const paused = (await post(
       "/v1/checkout/quote",
       checkoutBody({ vendorId: "vendor-garden-city", areaId: "area-gra-ph", items: [{ offerId: "offer-dish-bole-fish", quantity: 1 }] }),
-    )).json() as Json;
+    )).json<Json>();
     expect(paused.issues.map((i: Json) => i.code)).toContain("vendor_paused");
     await db().update(vendorsTable).set({ acceptsOrders: true }).where(eq(vendorsTable.id, "vendor-garden-city"));
 
-    const pickupOnly = (await get("/v1/delivery/eligibility?vendorId=vendor-butter-crumb&areaId=area-surulere")).json() as Json;
+    const pickupOnly = (await get("/v1/delivery/eligibility?vendorId=vendor-butter-crumb&areaId=area-surulere")).json<Json>();
     expect(pickupOnly.status).toBe("pickup_only");
-    const noZone = (await get("/v1/delivery/eligibility?vendorId=vendor-mama-k&areaId=area-ikotun")).json() as Json;
+    const noZone = (await get("/v1/delivery/eligibility?vendorId=vendor-mama-k&areaId=area-ikotun")).json<Json>();
     expect(noZone.status).toBe("outside_area");
 
     await db().update(dishesTable).set({ restricted: true }).where(eq(dishesTable.id, "dish-suya-platter"));
     const restricted = (await post(
       "/v1/checkout/quote",
       checkoutBody({ vendorId: "vendor-royal-suya", fulfillmentMode: "pickup", items: [{ offerId: "offer-dish-suya-platter", quantity: 1 }] }),
-    )).json() as Json;
+    )).json<Json>();
     expect(restricted.issues.map((i: Json) => i.code)).toContain("restricted");
     await db().update(dishesTable).set({ restricted: false }).where(eq(dishesTable.id, "dish-suya-platter"));
   });
@@ -153,10 +153,10 @@ describe("money and order domain", () => {
       fulfillmentMode: "pickup",
       mealDropId: "drop-butter-croissant",
       items: [{ offerId: "offer-dish-artisan-sourdough", quantity: 1 }],
-    })).json() as Json;
+    })).json<Json>();
     expect(locked.issues.length).toBeGreaterThan(0);
 
-    const tooMany = (await drop({ mealDropId: "drop-amaka-sunday", items: [{ offerId: "offer-dish-jollof-chicken", quantity: 5 }] })).json() as Json;
+    const tooMany = (await drop({ mealDropId: "drop-amaka-sunday", items: [{ offerId: "offer-dish-jollof-chicken", quantity: 5 }] })).json<Json>();
     expect(tooMany.issues.map((i: Json) => i.code)).toContain("quantity_limit");
 
     await db().update(mealDropsTable).set({ cutoffAt: new Date(Date.now() - 1000) }).where(eq(mealDropsTable.id, "drop-mama-k-seafood"));
@@ -165,7 +165,7 @@ describe("money and order domain", () => {
       mealDropId: "drop-mama-k-seafood",
       fulfillmentMode: "pickup",
       items: [{ offerId: "offer-dish-egusi-pounded-yam", quantity: 1 }],
-    })).json() as Json;
+    })).json<Json>();
     expect(late.issues.map((i: Json) => i.code)).toContain("cutoff_passed");
   });
 
@@ -177,7 +177,7 @@ describe("money and order domain", () => {
     const body = checkoutBody({ paymentStatus: "paid", totalNgn: 1, callbackUrl: "https://evil.example/steal", tipKobo: 50_000, cutlery: true, deliveryNote: "Gate 2" });
     const first = await post("/v1/orders/checkout", body, "customer-teni");
     expect(first.statusCode).toBe(201);
-    const data = first.json() as Json;
+    const data = first.json<Json>();
     expect(data.order.paymentStatus).toBe("pending");
     expect(data.order.orderStatus).toBe("pending_vendor");
     expect(data.order.total.amount).toBe(10_600); // 9,000 + 800 + 300 + 500 tip
@@ -191,11 +191,11 @@ describe("money and order domain", () => {
 
     const replay = await post("/v1/orders/checkout", body, "customer-teni");
     expect(replay.statusCode).toBe(200);
-    expect((replay.json() as Json).order.id).toBe(data.order.id);
+    expect((replay.json<Json>()).order.id).toBe(data.order.id);
 
     const otherUser = await post("/v1/orders/checkout", body, "customer-chidera");
     expect(otherUser.statusCode).toBe(201);
-    expect((otherUser.json() as Json).order.id).not.toBe(data.order.id);
+    expect((otherUser.json<Json>()).order.id).not.toBe(data.order.id);
 
     const issues = await post("/v1/orders/checkout", checkoutBody({ areaId: "area-ikeja" }), "customer-teni");
     expect(issues.statusCode).toBe(409);
@@ -235,6 +235,16 @@ describe("money and order domain", () => {
     const [drop] = await db().select().from(mealDropsTable).where(eq(mealDropsTable.id, "drop-amaka-sunday"));
     expect(drop.portionsReserved).toBe(30);
     await expect(db().update(mealDropsTable).set({ portionsReserved: 31 }).where(eq(mealDropsTable.id, "drop-amaka-sunday"))).rejects.toThrow();
+  });
+
+  it("returns the same order to concurrent checkouts with one idempotency key, even for the last portion", async () => {
+    await db().update(mealDropsTable).set({ portionsMax: 30, portionsReserved: 29 }).where(eq(mealDropsTable.id, "drop-amaka-sunday"));
+    const body = checkoutBody({ orderingMode: "meal_drop", mealDropId: "drop-amaka-sunday", items: [{ offerId: "offer-dish-jollof-chicken", quantity: 1 }] });
+    const results = await Promise.all([1, 2, 3].map(() => post("/v1/orders/checkout", body, "customer-teni")));
+    expect(results.map((r) => r.statusCode).sort()).toEqual([200, 200, 201]);
+    expect(new Set(results.map((r) => r.json<Json>().order.id)).size).toBe(1);
+    const [drop] = await db().select().from(mealDropsTable).where(eq(mealDropsTable.id, "drop-amaka-sunday"));
+    expect(drop.portionsReserved).toBe(30);
   });
 
   /* ---------------------------- Payments (H-15) ---------------------------- */
@@ -325,7 +335,7 @@ describe("money and order domain", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init?: RequestInit) => {
-        calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+        calls.push({ url, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
         const data = url.includes("/transaction/initialize")
           ? { authorization_url: "https://checkout.paystack.com/abc123" }
           : txns;
@@ -359,18 +369,18 @@ describe("money and order domain", () => {
 
     expect((await get(`/v1/orders/${id}`)).statusCode).toBe(401);
     expect((await get(`/v1/orders/${id}`, "customer-chidera")).statusCode).toBe(404);
-    const asVendor = (await get(`/v1/orders/${id}`, "vendor-owner-amaka")).json() as Json;
+    const asVendor = (await get(`/v1/orders/${id}`, "vendor-owner-amaka")).json<Json>();
     expect(asVendor.pickupCode).toBeUndefined();
     expect((await get(`/v1/orders/${id}`, "admin-nneka")).statusCode).toBe(200);
 
     await pay(data.payment.reference);
     await post(`/v1/vendor/orders/${id}/transition`, { event: "accept" }, "vendor-owner-amaka");
-    const owner = (await get(`/v1/orders/${id}`, "customer-teni")).json() as Json;
+    const owner = (await get(`/v1/orders/${id}`, "customer-teni")).json<Json>();
     expect(owner.pickupCode).toBe(data.order.pickupCode);
     expect(owner).toHaveProperty("pickupAddress");
     expect(owner.events.map((e: Json) => e.label)).toEqual(["Order placed", "Payment confirmed", "Kitchen accepted"]);
 
-    const mine = (await get("/v1/orders", "customer-chidera")).json() as Json[];
+    const mine = (await get("/v1/orders", "customer-chidera")).json<Json[]>();
     expect(mine.every((o) => o.customerName === "Chidera Okafor")).toBe(true);
   });
 
@@ -393,7 +403,7 @@ describe("money and order domain", () => {
 
     const toReject = await place();
     await pay(toReject.payment.reference);
-    const rejected = (await post(`/v1/vendor/orders/${toReject.order.id}/transition`, { event: "reject" }, "vendor-owner-amaka")).json() as Json;
+    const rejected = (await post(`/v1/vendor/orders/${toReject.order.id}/transition`, { event: "reject" }, "vendor-owner-amaka")).json<Json>();
     expect(rejected.order.orderStatus).toBe("cancelled");
     expect(rejected.order.paymentStatus).toBe("refunded"); // simulator refunds complete immediately
     const refundLedger = await db().select().from(ledgerEntriesTable).where(eq(ledgerEntriesTable.orderId, toReject.order.id));
@@ -425,7 +435,7 @@ describe("money and order domain", () => {
     expect((await get("/v1/vendor/dashboard")).statusCode).toBe(401);
     expect((await get("/v1/vendor/dashboard", "customer-teni")).statusCode).toBe(403);
     expect((await get("/v1/vendor/dashboard", "admin-nneka")).statusCode).toBe(400);
-    const dash = (await get("/v1/vendor/dashboard", "vendor-owner-amaka")).json() as Json;
+    const dash = (await get("/v1/vendor/dashboard", "vendor-owner-amaka")).json<Json>();
     expect(dash.vendor.id).toBe("vendor-amaka");
     expect(dash.verification.foodSafetyCertified).toBe(false);
     expect(dash.verification.accountVerified).toBe(false);

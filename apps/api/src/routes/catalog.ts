@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, vendorsTable, dishesTable, mealDropsTable } from "../db/index";
 import { asVendorId, asDishId, asMealDropId } from "@mealhrs/domain";
@@ -17,8 +17,9 @@ const dishParams = z.object({ dishId: key });
 const offerParams = z.object({ offerId: key });
 const dropParams = z.object({ mealDropId: key });
 
-// Only reviewed kitchens are public (C-12).
+// Only reviewed kitchens are public (C-12); archived dishes never are (EG-4).
 const isPublic = eq(vendorsTable.status, "approved");
+const notArchived = isNull(dishesTable.archivedAt);
 
 function toMealDrop(drop: DropRow) {
   return {
@@ -43,7 +44,7 @@ export async function catalogRoutes(app: FastifyInstance) {
     const vendors: VendorRow[] = await db.select().from(vendorsTable).where(isPublic);
     const byId = new Map(vendors.map((v) => [v.id, v]));
     const dishes: DishRow[] = vendors.length
-      ? await db.select().from(dishesTable).where(inArray(dishesTable.vendorId, [...byId.keys()]))
+      ? await db.select().from(dishesTable).where(and(inArray(dishesTable.vendorId, [...byId.keys()]), notArchived))
       : [];
 
     return dishes.map((dish) => {
@@ -67,7 +68,7 @@ export async function catalogRoutes(app: FastifyInstance) {
   app.get("/v1/catalog/vendors/:vendorId/menu", async (req, reply) => {
     const params = parseOrReply(vendorParams, req.params, reply);
     if (!params) return reply;
-    const dishes: DishRow[] = await getDb().select().from(dishesTable).where(eq(dishesTable.vendorId, params.vendorId));
+    const dishes: DishRow[] = await getDb().select().from(dishesTable).where(and(eq(dishesTable.vendorId, params.vendorId), notArchived));
     return dishes.map((d) => ({ dish: toPublicDish(d), offer: toMenuOffer(d) }));
   });
 
@@ -82,7 +83,7 @@ export async function catalogRoutes(app: FastifyInstance) {
     const params = parseOrReply(dishParams, req.params, reply);
     if (!params) return reply;
     const db = getDb();
-    const dishes: DishRow[] = await db.select().from(dishesTable).where(eq(dishesTable.id, params.dishId));
+    const dishes: DishRow[] = await db.select().from(dishesTable).where(and(eq(dishesTable.id, params.dishId), notArchived));
     const dish = dishes[0];
     if (!dish) return sendError(reply, "not_found", "Dish not found");
 
@@ -95,7 +96,7 @@ export async function catalogRoutes(app: FastifyInstance) {
     const params = parseOrReply(offerParams, req.params, reply);
     if (!params) return reply;
     const dishId = params.offerId.startsWith("offer-") ? params.offerId.slice("offer-".length) : params.offerId;
-    const dishes: DishRow[] = await getDb().select().from(dishesTable).where(eq(dishesTable.id, dishId));
+    const dishes: DishRow[] = await getDb().select().from(dishesTable).where(and(eq(dishesTable.id, dishId), notArchived));
     const dish = dishes[0];
     if (!dish) return sendError(reply, "not_found", "Offer not found");
     return { ...toMenuOffer(dish), id: params.offerId };
