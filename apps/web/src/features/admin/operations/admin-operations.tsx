@@ -36,7 +36,8 @@ import { Status } from "@/components/ui/status";
 import { useAdminActivity } from "@/lib/admin-activity-context";
 import type { ActionResult } from "../actions";
 import { AdminDialog } from "../admin-dialog";
-import { formatMoneyOrNA, maskAccountNumber, nairaToKobo } from "../admin-format";
+import { formatMoneyOrNA } from "@/lib/format-or-na";
+import { maskAccountNumber, nairaToKobo } from "../admin-format";
 import styles from "./admin-operations.module.css";
 
 /* -------------------------------------------------------------------------- */
@@ -72,7 +73,7 @@ export function VendorReviewView({ vendors: initialVendors }: Readonly<{ vendors
                   {compliance ? (
                     <span style={{ color: "var(--color-green-700)", fontWeight: 500 }}>
                       <FileCheck size={13} style={{ display: "inline", verticalAlign: "middle", marginRight: 3 }} />
-                      CAC: {compliance.cacNumber}
+                      CAC: {compliance.cacNumber ?? "Not provided"}
                     </span>
                   ) : null}
                 </div>
@@ -191,7 +192,7 @@ export function VendorReviewView({ vendors: initialVendors }: Readonly<{ vendors
               </div>
               <div>
                 <span style={{ color: "var(--color-muted)", display: "block" }}>Physical Prep Address</span>
-                <strong>{selectedVendor.compliance?.kitchenAddress ?? selectedVendor.vendor.publicArea}</strong>
+                <strong>{selectedVendor.compliance?.kitchenAddress ?? "Not provided"}</strong>
               </div>
               <div>
                 <span style={{ color: "var(--color-muted)", display: "block" }}>Manager Contact Line</span>

@@ -273,4 +273,5 @@ export const adminDashboard: AdminDashboardSnapshot = {
     orderServiceFeeLabel: "Platform service fee",
     minOrderValue: ngn(1500),
   },
+  flags: { payouts: false, restrictedGoods: false, paymentsMode: "simulator" },
 };

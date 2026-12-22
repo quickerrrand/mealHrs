@@ -1,4 +1,4 @@
-import type { AddressId, DishId, OfferId, OrderId, VendorId } from "./ids";
+import type { AddressId, DishId, MealDropId, OfferId, OrderId, VendorId } from "./ids";
 import type { Money } from "./money";
 
 export type CartItem = Readonly<{
@@ -42,4 +42,14 @@ export type Order = Readonly<{
   total: Money;
   createdAt: string;
   events: readonly Readonly<{ label: string; occurredAt: string; detail: string }>[];
+  tip?: Money;
+  cutlery?: boolean;
+  deliveryAddress?: string | null;
+  deliveryNote?: string | null;
+  customerName?: string;
+  mealDropId?: MealDropId | null;
+  /** Owner only. */
+  pickupCode?: string | null;
+  /** Owner only, once a paid pickup order is confirmed. */
+  pickupAddress?: string | null;
 }>;

@@ -1,4 +1,4 @@
-import { pgTable, text, varchar, integer, boolean, timestamp } from "drizzle-orm/pg-core";
+import { pgTable, text, varchar, integer, boolean, bigint, timestamp } from "drizzle-orm/pg-core";
 
 export const vendorsTable = pgTable("vendors", {
   id: varchar("id", { length: 128 }).primaryKey(),
@@ -35,9 +35,9 @@ export const vendorDeliveryZonesTable = pgTable("vendor_delivery_zones", {
   name: text("name").notNull(),
   state: text("state").notNull().default("Lagos"),
   enabled: boolean("enabled").notNull().default(true),
-  deliveryFeeNgn: integer("delivery_fee_ngn").notNull().default(800),
+  deliveryFeeKobo: bigint("delivery_fee_kobo", { mode: "number" }).notNull().default(80000),
   estimate: text("estimate").notNull().default("35–50 min"),
-  minimumOrderNgn: integer("minimum_order_ngn").notNull().default(0),
+  minimumOrderKobo: bigint("minimum_order_kobo", { mode: "number" }).notNull().default(0),
   immediateEnabled: boolean("immediate_enabled").notNull().default(true),
   scheduledEnabled: boolean("scheduled_enabled").notNull().default(true),
 });

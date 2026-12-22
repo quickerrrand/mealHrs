@@ -6,7 +6,7 @@ import { assertSeedAllowed, seedDatabase } from "./db/seed";
 import { auditLogsTable, getDb } from "./db/index";
 import { parseEnv } from "./env";
 import { isCheckoutFrozen } from "./platform-state";
-import { maskAccountNumber, maskEmail, maskPhone } from "./routes/admin";
+import { maskAccountNumber, maskEmail, maskPhone, topAreaName } from "./routes/admin";
 import { authHeaderFor } from "./test-helpers";
 
 const ORIGINAL_ENV = { ...process.env };
@@ -57,9 +57,18 @@ describe("seed guard (H-10)", () => {
 describe("masking (C-2)", () => {
   it("keeps only the last 4 digits / first letter", () => {
     expect(maskAccountNumber("0123456789")).toBe("••••6789");
-    expect(maskAccountNumber(null)).toBe("");
+    expect(maskAccountNumber(null)).toBeNull();
     expect(maskPhone("+2348000000001")).toBe("+234••••••0001");
     expect(maskEmail("teni@example.com")).toBe("t•••@example.com");
+  });
+});
+
+describe("admin analytics top area (EG-3)", () => {
+  it("is null when no order carries an area, else the most-ordered hub name", () => {
+    expect(topAreaName([{ areaId: null }], [])).toBeNull();
+    const hubs = [{ areaId: "area-ikotun", name: "Ikotun" }];
+    expect(topAreaName([{ areaId: "area-ikotun" }, { areaId: "area-yaba" }, { areaId: "area-ikotun" }], hubs)).toBe("Ikotun");
+    expect(topAreaName([{ areaId: "area-yaba" }], hubs)).toBe("area-yaba");
   });
 });
 

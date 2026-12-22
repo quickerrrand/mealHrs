@@ -128,7 +128,7 @@ describe("Admin workspace", () => {
   });
 
   it("Finance: payouts are disabled, accounts masked, and null metrics shown as not available", () => {
-    const finance = { ...adminDashboard.finance, platformRevenue: null, commissionRatePercent: undefined } as unknown as AdminDashboardSnapshot["finance"];
+    const finance: AdminDashboardSnapshot["finance"] = { ...adminDashboard.finance, platformRevenue: null, commissionRatePercent: undefined };
     renderWithAdmin(<AdminFinanceView finance={finance} />);
     expect(screen.getByText(/no settlement, refund, or payout transfer is connected/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Payout batch: not available yet/i })).toBeDisabled();

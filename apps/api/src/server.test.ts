@@ -239,6 +239,7 @@ describe("API End-to-End Endpoint Verification", () => {
     const profileRes = await app.inject({ method: "GET", url: "/v1/account/profile", headers: teni });
     expect(profileRes.statusCode).toBe(200);
     expect(profileRes.json().name).toBe("Teni Adebayo");
+    expect(profileRes.json().defaultAddressId).toBeNull(); // no address yet: null, not ""
 
     const created = await app.inject({
       method: "POST",
@@ -306,7 +307,7 @@ describe("API End-to-End Endpoint Verification", () => {
     const amaka = body.vendors.find((v: { vendor: { id: string } }) => v.vendor.id === "vendor-amaka");
     expect(amaka.compliance.accountNumber).toBe("••••6789");
     expect(amaka.compliance.foodSafetyCertified).toBe(false);
-    expect(amaka.compliance.hygieneCertNumber).toBe("");
+    expect(amaka.compliance.hygieneCertNumber).toBeNull();
     const raw = res.body;
     for (const leaked of ["0123456789", "+2348000000001", "teni@example.com", "LSMOH-EHO-1020", "+234 803 219 4481"]) {
       expect(raw).not.toContain(leaked);
@@ -314,6 +315,7 @@ describe("API End-to-End Endpoint Verification", () => {
     expect(body.settings).not.toHaveProperty("instantSettlement");
     expect(body.finance).not.toHaveProperty("pendingEscrowNgn");
     expect(body.flags).toMatchObject({ payouts: false, restrictedGoods: false });
+    expect(body.settings.supportEmail).toBeNull(); // unknown, not ""
     // Two seeded paid orders: ₦10,100 + ₦6,300 (plus any paid orders earlier tests created).
     expect(body.finance.grossOrderValue.amount).toBeGreaterThanOrEqual(16_400);
   });

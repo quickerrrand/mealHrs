@@ -120,7 +120,7 @@ describe("money and order domain", () => {
   });
 
   it("enforces minimum order, paused kitchens, pickup-only kitchens and restricted goods (H-13, M-19)", async () => {
-    await db().update(vendorDeliveryZonesTable).set({ minimumOrderNgn: 20_000 }).where(eq(vendorDeliveryZonesTable.id, "zone-amaka-egbe"));
+    await db().update(vendorDeliveryZonesTable).set({ minimumOrderKobo: 2_000_000 }).where(eq(vendorDeliveryZonesTable.id, "zone-amaka-egbe"));
     const below = (await post("/v1/checkout/quote", checkoutBody({ areaId: "area-egbe" }))).json() as Json;
     expect(below.eligibility.status).toBe("below_minimum");
 

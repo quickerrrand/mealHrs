@@ -12,6 +12,7 @@ import { useAddToCart } from "@/features/cart/use-add-to-cart";
 import { isCutoffPassed } from "@/features/meal-drops/effective-availability";
 import { getCutoffCountdown } from "@/features/meal-drops/cutoff-countdown";
 import { useCustomerActivity } from "@/lib/customer-activity-context";
+import { formatRating } from "@/lib/format-or-na";
 
 export function DishControls({ areaName = "your area", dish, eligibility, now, offer, vendor }: Readonly<{ areaName?: string; dish: Dish; eligibility: DeliveryEligibility; now?: string; offer: MenuOffer; vendor: Vendor }>) {
   const { isMealSaved, toggleSaveMeal } = useCustomerActivity();
@@ -33,7 +34,7 @@ export function DishControls({ areaName = "your area", dish, eligibility, now, o
   const eligibilityText = eligibility.status === "eligible" ? `Delivers to ${areaName} · ${eligibility.estimate}` : eligibility.status === "pickup_only" ? `${eligibility.reason} ${eligibility.pickupWindow}` : eligibility.reason;
   const toggle = (groupId:string,choiceId:string,multiple:boolean) => setSelections(current => ({...current,[groupId]:multiple ? (current[groupId]?.includes(choiceId) ? current[groupId]?.filter(id=>id!==choiceId) ?? [] : [...(current[groupId]??[]),choiceId]) : [choiceId]}));
   return <div className={`${styles.detailPanel} ${styles.stack}`}>
-    <div><Status tone={currentOffer.availability.status === "preorder" && !cutoffPassed ? "warning" : unavailable ? "neutral" : "success"}>{cutoffPassed ? "Cutoff passed" : currentOffer.availability.status === "available_now" ? "Available now" : currentOffer.availability.status === "preorder" ? "Pre-order" : "Unavailable"}</Status><h1>{currentDish.name}</h1><p className={styles.small}><Link href={`/k/${vendor.slug}`}>{vendor.name}</Link> · {vendor.rating} rating</p><p>{currentDish.description}</p></div>
+    <div><Status tone={currentOffer.availability.status === "preorder" && !cutoffPassed ? "warning" : unavailable ? "neutral" : "success"}>{cutoffPassed ? "Cutoff passed" : currentOffer.availability.status === "available_now" ? "Available now" : currentOffer.availability.status === "preorder" ? "Pre-order" : "Unavailable"}</Status><h1>{currentDish.name}</h1><p className={styles.small}><Link href={`/k/${vendor.slug}`}>{vendor.name}</Link> · {vendor.rating === null ? "No ratings yet" : `${formatRating(vendor.rating)} rating`}</p><p>{currentDish.description}</p></div>
     {cutoffCountdown && !cutoffPassed ? (
       <div className={`${styles.dropBanner} ${cutoffCountdown.isUrgent ? styles.dropBannerUrgent : ""}`} role="status">
         <strong>Order cutoff:</strong> {cutoffCountdown.cutoffDateFormatted}

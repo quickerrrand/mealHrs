@@ -25,8 +25,7 @@ export function toPublicVendor(vendor: typeof vendorsTable.$inferSelect): Vendor
     publicArea: vendor.publicArea,
     category: vendor.category,
     verified: vendor.verified,
-    // shortcut: domain Vendor.rating is a number; unrated kitchens show 0 with reviewCount 0 until the type allows null.
-    rating: vendor.rating === null ? 0 : Number(vendor.rating),
+    rating: vendor.rating === null ? null : Number(vendor.rating),
     reviewCount: vendor.reviewCount,
     avatarUrl: vendor.avatarUrl,
     coverUrl: vendor.coverUrl,

@@ -3,8 +3,8 @@ import type { AddressId } from "./ids";
 export type CustomerProfile = Readonly<{
   id: string;
   name: string;
-  email: string;
+  email: string | null;
   phone: string;
   avatarUrl?: string;
-  defaultAddressId: AddressId;
+  defaultAddressId: AddressId | null;
 }>;

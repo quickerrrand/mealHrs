@@ -1,4 +1,4 @@
-import { fail, ok, type AppRepositories, type CustomerOrder, type Issue, type PaymentStatusResponse, type Quote, type QuoteInput } from "@mealhrs/contracts";
+import { fail, ok, type AppRepositories, type Issue, type PaymentStatusResponse, type Quote, type QuoteInput } from "@mealhrs/contracts";
 import { asOrderId, ngn, type AreaId, type CartItem, type DishId, type MealDropId, type OfferId, type Order, type OrderId, type VendorId } from "@mealhrs/domain";
 import { addresses, areas, dishes, mealDrops, offers, orders, posts, profile, vendors } from "./data";
 import { vendorDashboard } from "./vendor-dashboard";
@@ -31,9 +31,9 @@ const previewOnly = (what: string) => `${what}: not available in this frontend p
 
 const PREVIEW_SERVICE_FEE_KOBO = 25_000;
 const PREVIEW_DELIVERY_FEE_KOBO = 120_000;
-const previewOrders = new Map<string, CustomerOrder>();
+const previewOrders = new Map<string, Order>();
 const previewPayments = new Map<string, PaymentStatusResponse>();
-const previewCheckouts = new Map<string, { order: CustomerOrder; reference: string }>();
+const previewCheckouts = new Map<string, { order: Order; reference: string }>();
 let previewSequence = 0;
 
 export function quotePreview(input: QuoteInput, now: Date = new Date()): Quote {
@@ -216,7 +216,7 @@ export const mockRepositories: AppRepositories = {
         const dish = findDish(line.dishId);
         return { id: `${line.offerId}-${previewSequence}`, dishId: line.dishId, offerId: line.offerId, name: line.name, imageUrl: dish?.imageUrl ?? "", unitPrice: ngn(line.unitKobo / 100), quantity: line.quantity, selectedOptions: [] };
       });
-      const order: CustomerOrder = {
+      const order: Order = {
         id: orderId,
         reference,
         vendorId: input.vendorId,

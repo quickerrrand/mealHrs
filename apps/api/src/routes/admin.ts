@@ -46,10 +46,10 @@ type LogRow = typeof auditLogsTable.$inferSelect;
 /* ------------------------------- Masking (C-2) ------------------------------- */
 
 /** "0123456789" → "••••6789". Admin lists never carry full account numbers. */
-export const maskAccountNumber = (value: string | null) => (value ? `••••${value.slice(-4)}` : "");
+export const maskAccountNumber = (value: string | null) => (value ? `••••${value.slice(-4)}` : null);
 /** "+2348000000001" → "+234•••••••0001". */
 export const maskPhone = (value: string | null) =>
-  value ? `${value.slice(0, 4)}${"•".repeat(Math.max(0, value.length - 8))}${value.slice(-4)}` : "";
+  value ? `${value.slice(0, 4)}${"•".repeat(Math.max(0, value.length - 8))}${value.slice(-4)}` : null;
 /** "teni@example.com" → "t•••@example.com". */
 export const maskEmail = (value: string | null) => {
   if (!value) return "";
@@ -149,15 +149,18 @@ const toAuditEntry = (l: LogRow): AdminAuditEntry => ({
 
 const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
 
-/** Extra, typed beyond the domain snapshot: real feature flags from env (C-9). */
-export type AdminDashboardResponse = AdminDashboardSnapshot & {
-  flags: { payouts: boolean; restrictedGoods: boolean; paymentsMode: "paystack" | "simulator" | "disabled" };
-};
+/** Most-ordered delivery area among paid orders, or null when no order carries an area. */
+export function topAreaName(orders: Pick<OrderRow, "areaId">[], hubs: Pick<HubRow, "areaId" | "name">[]): string | null {
+  const counts = new Map<string, number>();
+  for (const { areaId } of orders) if (areaId) counts.set(areaId, (counts.get(areaId) ?? 0) + 1);
+  const top = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+  return top === undefined ? null : (hubs.find((h) => h.areaId === top)?.name ?? top);
+}
 
 export async function adminRoutes(app: FastifyInstance) {
   const adminOnly = { preHandler: requireUser("admin") };
 
-  app.get("/v1/admin/dashboard", adminOnly, async (req): Promise<AdminDashboardResponse> => {
+  app.get("/v1/admin/dashboard", adminOnly, async (req): Promise<AdminDashboardSnapshot> => {
     const db = getDb();
     // shortcut: loads whole tables (admin-only, small data); paginate per section when volumes grow.
     const [vendors, users, dishes, drops, orders, items, events, hubs, logs, platform]: [
@@ -197,16 +200,16 @@ export async function adminRoutes(app: FastifyInstance) {
           status: vendorStatus.catch("pending_review").parse(v.status),
           submittedAt: v.createdAt.toISOString(),
           reviewNote: "",
-          // Empty string = not provided. Nothing here is defaulted or invented (C-2, C-12, H-5).
+          // null = not provided. Nothing here is defaulted or invented (C-2, C-12, H-5).
           compliance: {
-            cacNumber: v.cacNumber ?? "",
+            cacNumber: v.cacNumber,
             foodSafetyCertified: v.hygieneCertVerifiedAt !== null,
-            hygieneCertNumber: v.hygieneCertNumber ?? "",
-            kitchenAddress: v.kitchenAddress ?? "",
+            hygieneCertNumber: v.hygieneCertNumber,
+            kitchenAddress: v.kitchenAddress,
             managerPhone: maskPhone(owner?.phone ?? null),
-            bankName: v.bankName ?? "",
+            bankName: v.bankName,
             accountNumber: maskAccountNumber(v.accountNumber),
-            accountName: v.accountName ?? "",
+            accountName: v.accountName,
           },
         };
       }),
@@ -218,7 +221,7 @@ export async function adminRoutes(app: FastifyInstance) {
             id: u.id,
             name: u.name,
             email: maskEmail(u.email),
-            phone: maskPhone(u.phone),
+            phone: maskPhone(u.phone) ?? undefined,
             orderCount: orders.filter((o) => o.customerId === u.id).length,
             status: u.status === "restricted" ? "restricted" : "active",
             joinedAt: u.joinedAt.toISOString(),
@@ -271,9 +274,8 @@ export async function adminRoutes(app: FastifyInstance) {
         activeCustomers: new Set(paidOrders.map((o) => o.customerId)).size,
         activeVendors: vendors.filter((v) => v.status === "approved" && v.acceptsOrders).length,
         completedOrders: completed.length,
-        completionRate: paidOrders.length ? completed.length / paidOrders.length : 0,
-        // shortcut: orders carry no area yet; "" means unknown until the domain type allows null.
-        topArea: "",
+        completionRate: paidOrders.length ? Math.round((100 * completed.length) / paidOrders.length) : null,
+        topArea: topAreaName(paidOrders, hubs),
       },
       roles: users
         .filter((u) => u.role === "admin")
@@ -284,8 +286,7 @@ export async function adminRoutes(app: FastifyInstance) {
         emergencyKillSwitchEnabled: platform.checkoutFrozen,
         ...(platform.reason ? { emergencyNotice: platform.reason } : {}),
         vendorReviewRequired: true,
-        // shortcut: no support inbox configured yet; "" until one exists.
-        supportEmail: "",
+        supportEmail: null, // no support inbox is configured yet
         orderServiceFeeLabel: `₦${(env.SERVICE_FEE_KOBO / 100).toLocaleString("en-NG")} service fee`,
       },
       flags: {

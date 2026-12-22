@@ -21,7 +21,7 @@ import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Status } from "@/components/ui/status";
 import { useAdminActivity } from "@/lib/admin-activity-context";
-import { formatMoneyOrNA } from "../admin-format";
+import { formatMoneyOrNA } from "@/lib/format-or-na";
 
 export function AdminOverviewView({ snapshot }: Readonly<{ snapshot: AdminDashboardSnapshot }>) {
   const {

@@ -1,13 +1,13 @@
 "use client";
 
 import {
-  formatMoney,
   ngn,
   type VendorAnalyticsPreview,
 } from "@mealhrs/domain";
 import { Calendar, Truck } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Notice } from "@/components/ui/notice";
+import { formatCountOrNA, formatMoneyOrNA, textOrNA } from "@/lib/format-or-na";
 import { Status } from "@/components/ui/status";
 import { Fact, Metric, PageHead } from "./vendor-insights-primitives";
 import styles from "./vendor-insights.module.css";
@@ -26,7 +26,9 @@ export function VendorAnalyticsView({
   const totalOrders = analytics.orderCount * factor;
   const immediateOrders = analytics.immediateOrdersCount * factor;
   const mealDropOrders = analytics.mealDropOrdersCount * factor;
-  const grossEstimate = ngn(analytics.averageOrderValue.amount * totalOrders);
+  const average = analytics.averageOrderValue;
+  const shareOfGross = (fraction: number) => (average ? ngn(Math.round(average.amount * totalOrders * fraction)) : null);
+  const grossEstimate = shareOfGross(1);
 
   // Peak activity day
   const maxWeeklyValue = Math.max(...analytics.weeklyActivity.map((b) => b.value), 1);
@@ -36,7 +38,7 @@ export function VendorAnalyticsView({
     () => [
       {
         rank: 1,
-        name: analytics.topMeal || "Jollof Rice & Chicken",
+        name: analytics.topMeal ?? "Jollof Rice & Chicken",
         category: "Rice & Grains",
         orders: Math.round(totalOrders * 0.48),
         sharePercent: 48,
@@ -147,13 +149,13 @@ export function VendorAnalyticsView({
         />
         <Metric
           label="Average order value"
-          value={formatMoney(analytics.averageOrderValue)}
-          detail={`Est. GMV: ${formatMoney(grossEstimate)}`}
+          value={formatMoneyOrNA(analytics.averageOrderValue)}
+          detail={`Est. GMV: ${formatMoneyOrNA(grossEstimate)}`}
         />
         <Metric
           label="Customer retention"
-          value={`${analytics.repeatCustomerRate}%`}
-          detail={`${analytics.acceptanceRate}% order acceptance · ${analytics.completionRate}% completion`}
+          value={formatCountOrNA(analytics.repeatCustomerRate, "%")}
+          detail={`${formatCountOrNA(analytics.acceptanceRate, "%")} order acceptance · ${formatCountOrNA(analytics.completionRate, "%")} completion`}
         />
       </div>
 
@@ -196,8 +198,8 @@ export function VendorAnalyticsView({
           <section className={`card ${styles.section}`}>
             <h2>What is working</h2>
             <div className={styles.facts}>
-              <Fact label="Best-selling meal" value={analytics.topMeal} />
-              <Fact label="Busiest ordering window" value={analytics.busyWindow} />
+              <Fact label="Best-selling meal" value={textOrNA(analytics.topMeal)} />
+              <Fact label="Busiest ordering window" value={textOrNA(analytics.busyWindow)} />
               <Fact
                 label="Top delivery neighborhoods"
                 value={analytics.topAreas
@@ -206,7 +208,7 @@ export function VendorAnalyticsView({
               />
               <Fact
                 label="Fulfillment reliability"
-                value={`${analytics.completionRate}% of orders delivered on schedule`}
+                value={analytics.completionRate === null ? textOrNA(null) : `${analytics.completionRate}% of orders delivered on schedule`}
               />
             </div>
           </section>
@@ -229,9 +231,7 @@ export function VendorAnalyticsView({
                     <span>Immediate orders ({immediateOrders})</span>
                   </div>
                   <strong>
-                    {formatMoney(
-                      ngn(Math.round(grossEstimate.amount * (immediateOrders / Math.max(1, totalOrders)))),
-                    )}
+                    {formatMoneyOrNA(shareOfGross(immediateOrders / Math.max(1, totalOrders)))}
                   </strong>
                 </div>
                 <div>
@@ -240,14 +240,12 @@ export function VendorAnalyticsView({
                     <span>Meal Drop pre-orders ({mealDropOrders})</span>
                   </div>
                   <strong>
-                    {formatMoney(
-                      ngn(Math.round(grossEstimate.amount * (mealDropOrders / Math.max(1, totalOrders)))),
-                    )}
+                    {formatMoneyOrNA(shareOfGross(mealDropOrders / Math.max(1, totalOrders)))}
                   </strong>
                 </div>
                 <div className={styles.total}>
                   <span>Total gross merchandise value</span>
-                  <strong>{formatMoney(grossEstimate)}</strong>
+                  <strong>{formatMoneyOrNA(grossEstimate)}</strong>
                 </div>
               </div>
             </section>
@@ -257,11 +255,11 @@ export function VendorAnalyticsView({
               <div className={styles.facts} style={{ marginTop: 12 }}>
                 <Fact
                   label="Average order value"
-                  value={formatMoney(analytics.averageOrderValue)}
+                  value={formatMoneyOrNA(analytics.averageOrderValue)}
                 />
                 <Fact
                   label="Estimated net kitchen payout"
-                  value={formatMoney(ngn(Math.round(grossEstimate.amount * 0.835)))}
+                  value={formatMoneyOrNA(shareOfGross(0.835))}
                 />
                 <Fact
                   label="Effective platform commission"
@@ -348,11 +346,11 @@ export function VendorAnalyticsView({
               <div className={styles.facts} style={{ marginTop: 12 }}>
                 <Fact
                   label="Order acceptance rate"
-                  value={`${analytics.acceptanceRate}% (target ≥ 95%)`}
+                  value={`${formatCountOrNA(analytics.acceptanceRate, "%")} (target ≥ 95%)`}
                 />
                 <Fact
                   label="On-schedule completion rate"
-                  value={`${analytics.completionRate}% (target ≥ 90%)`}
+                  value={`${formatCountOrNA(analytics.completionRate, "%")} (target ≥ 90%)`}
                 />
                 <Fact
                   label="Kitchen cancellation rate"

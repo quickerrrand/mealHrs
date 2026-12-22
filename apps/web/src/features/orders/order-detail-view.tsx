@@ -7,7 +7,6 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { Status } from "@/components/ui/status";
-import type { CustomerOrder } from "@mealhrs/contracts";
 import { orderStatusLabel } from "./order-status";
 import "./commerce.css";
 
@@ -25,7 +24,7 @@ export function getOrderProgress(order: Order): readonly ProgressStep[] {
   return ["Paid", "Preparing", "Dispatch", "Delivered"].map((label, index) => ({ label, state: order.fulfillmentStatus === "delivered" || index < activeIndex ? "done" : index === activeIndex ? "current" : "pending" }));
 }
 
-export function OrderDetailView({ order }: { order: CustomerOrder }) {
+export function OrderDetailView({ order }: { order: Order }) {
   // Only server order fields are rendered: no local stage overrides, fixture PINs or rider details (H-20).
   const effectiveOrder = order;
   const progress = getOrderProgress(order);

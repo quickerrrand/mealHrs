@@ -128,6 +128,18 @@ export type OtpVerifyResponse = z.infer<typeof otpVerifyResponseSchema>;
 export const meResponseSchema = z.object({ user: authUserSchema });
 export type MeResponse = z.infer<typeof meResponseSchema>;
 
+/* --------------------------------- Account --------------------------------- */
+
+/** POST /v1/account/addresses body (matches the `addresses` table). */
+export const addressInputSchema = z.object({
+  label: z.string().trim().min(1, "Add a short label.").max(40),
+  line1: z.string().trim().min(5, "Enter the full delivery address.").max(200),
+  areaId: z.string().trim().min(1, "Select an area.").max(128),
+  areaName: z.string().trim().min(1).max(80),
+  isDefault: z.boolean().optional(),
+});
+export type AddressInput = z.infer<typeof addressInputSchema>;
+
 /* --------------------------------- Checkout -------------------------------- */
 
 export const quoteItemInputSchema = z.object({

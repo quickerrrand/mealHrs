@@ -46,4 +46,27 @@ describe("money migrations on legacy data", () => {
     ).rejects.toThrow();
     await db.close();
   });
+
+  it("0012 converts delivery-zone fees and minimums to non-negative kobo", async () => {
+    const dir = fileURLToPath(new URL("./migrations/", import.meta.url));
+    const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
+    const db = new PGlite();
+    for (const f of files.filter((f) => f < "0012")) await db.exec(readFileSync(dir + f, "utf8"));
+    await db.exec(`
+      INSERT INTO vendors (id,slug,name,handle,description,public_area,category,avatar_url,cover_url,status) VALUES ('v','v','V','h','d','a','c','x','y','approved');
+      INSERT INTO vendor_delivery_zones (id,vendor_id,area_id,name,delivery_fee_ngn,minimum_order_ngn) VALUES ('z1','v','a1','A',900,2500), ('z2','v','a2','B',0,0);
+    `);
+    await db.exec(readFileSync(dir + "0012_zone_kobo.sql", "utf8"));
+
+    expect((await db.query("select id, delivery_fee_kobo::int as f, minimum_order_kobo::int as m from vendor_delivery_zones order by id")).rows).toEqual([
+      { id: "z1", f: 90000, m: 250000 },
+      { id: "z2", f: 0, m: 0 },
+    ]);
+    const columns = (await db.query<{ column_name: string }>(
+      "select column_name from information_schema.columns where table_name = 'vendor_delivery_zones' and column_name like '%_ngn'",
+    )).rows;
+    expect(columns).toEqual([]);
+    await expect(db.exec("UPDATE vendor_delivery_zones SET delivery_fee_kobo = -1 WHERE id = 'z1'")).rejects.toThrow();
+    await db.close();
+  });
 });

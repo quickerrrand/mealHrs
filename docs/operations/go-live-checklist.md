@@ -34,8 +34,8 @@ Sizes: S ≈ under a day, M ≈ 2–5 days, L ≈ more than a week.
 | ID | Item | Why it blocks launch | Where | Size | Status |
 | --- | --- | --- | --- | --- | --- |
 | EG-1 | Background worker: outbox processing, scheduled reconciliation, expiry of abandoned pending checkouts (release Meal Drop portions) | Paystack refunds that fail inline never retry; abandoned checkouts hold capacity | `services/refunds.ts`, `services/reconcile.ts`, new worker entry | M | Open: eng |
-| EG-2 | Delivery-zone money in kobo | Rule: integer minor units everywhere | `db/schema/vendors.ts`, `services/eligibility.ts` | S | Open: eng |
-| EG-3 | Domain types allow null where data is unknown (rating, metrics, profile email, order area) and carry order extras (pickupCode, tip, note) | API returns `""`/`0` placeholders today | `packages/domain` | M | Open: eng |
+| EG-2 | Delivery-zone money in kobo | Rule: integer minor units everywhere | `db/schema/vendors.ts`, `services/eligibility.ts` | S | Done: migration 0012 (`*_kobo` bigint, CHECK >= 0) |
+| EG-3 | Domain types allow null where data is unknown (rating, metrics, profile email, order area) and carry order extras (pickupCode, tip, note) | API returned `""`/`0` placeholders | `packages/domain` | M | Done: nullable domain fields, API returns null, web shows "Not available yet" / "New" |
 | EG-4 | Vendor catalog management API: dishes, offers, Meal Drops, zones, storefront, operating hours | Vendors cannot publish anything without it; UI says "updated locally" | `routes/vendor*.ts`, vendor features | L | Open: eng |
 | EG-5 | Vendor onboarding application + admin approval/compliance review | Only seeded vendors exist; admin approval is a preview | `routes/admin*.ts`, onboarding | M | Open: eng |
 | EG-6 | Customer reviews (verified purchase), disputes, support cases | Submits are disabled | reviews/support features | M | Open: eng |

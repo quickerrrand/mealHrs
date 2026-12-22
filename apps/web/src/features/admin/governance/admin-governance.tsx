@@ -18,7 +18,8 @@ import { Status } from "@/components/ui/status";
 import { useAdminActivity, type AdminRoleType } from "@/lib/admin-activity-context";
 import type { ActionResult } from "../actions";
 import { AdminDialog } from "../admin-dialog";
-import { NOT_AVAILABLE, formatCountOrNA, formatMoneyOrNA, maskAccountNumber } from "../admin-format";
+import { NOT_AVAILABLE, formatCountOrNA, formatMoneyOrNA } from "@/lib/format-or-na";
+import { maskAccountNumber } from "../admin-format";
 import styles from "./admin-governance.module.css";
 
 /* -------------------------------------------------------------------------- */
@@ -729,7 +730,7 @@ export function AdminSettingsView({
   const [freezeError, setFreezeError] = useState("");
   const [freezeMessage, setFreezeMessage] = useState("");
   const [pending, setPending] = useState(false);
-  const effectiveSupportEmail = supportEmail || settings.supportEmail;
+  const effectiveSupportEmail = supportEmail || (settings.supportEmail ?? "");
   const effectiveServiceLabel = serviceFeeLabel || settings.orderServiceFeeLabel;
   const nextEnabled = !emergencyKillSwitchEnabled;
 

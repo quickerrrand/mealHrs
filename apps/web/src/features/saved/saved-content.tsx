@@ -13,6 +13,7 @@ import { ResultRow } from "@/features/discovery/result-row";
 import { SegmentedTabs, type TabItem } from "../discovery/segmented-tabs";
 import styles from "../discovery/discovery.module.css";
 import { useCustomerActivity } from "@/lib/customer-activity-context";
+import { formatRating } from "@/lib/format-or-na";
 
 export function SavedContent({
   allMeals = [],
@@ -98,7 +99,7 @@ export function SavedContent({
                   imageUrl={vendor.avatarUrl}
                   imageAlt={vendor.name}
                   title={vendor.name}
-                  description={`${vendor.publicArea} · ${vendor.rating}`}
+                  description={`${vendor.publicArea} · ${formatRating(vendor.rating)}`}
                   meta={<Status tone="success">Saved</Status>}
                 />
                 <Button

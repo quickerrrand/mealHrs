@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ok, fail } from "./result";
-import { emailSchema, phoneSchema, instructionsSchema, addressInputSchema } from "./schemas";
+import { addressInputSchema } from "./api";
+import { emailSchema, phoneSchema, instructionsSchema } from "./schemas";
 
 describe("result contract helper", () => {
   it("wraps successful value with ok: true", () => {
@@ -39,16 +40,18 @@ describe("schemas validation", () => {
       label: "Home",
       line1: "12 Community Road, Ikotun",
       areaId: "area-ikotun",
-      instructions: "Ring the doorbell",
+      areaName: "Ikotun",
     });
     expect(valid.success).toBe(true);
 
     const invalid = addressInputSchema.safeParse({
-      label: "H", // too short (min 2)
-      line1: "12 Short", // too short (min 8)
+      label: " ", // blank after trim
+      line1: "12", // too short (min 5)
       areaId: "",
+      areaName: "Ikotun",
     });
     expect(invalid.success).toBe(false);
+    expect(addressInputSchema.safeParse({ label: "x".repeat(41), line1: "12 Community Road", areaId: "a", areaName: "b" }).success).toBe(false);
 
     // instructions length limit (300 chars)
     expect(instructionsSchema.safeParse("a".repeat(301)).success).toBe(false);

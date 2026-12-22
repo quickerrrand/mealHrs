@@ -1,4 +1,4 @@
-import type { CustomerOrder } from "@mealhrs/contracts";
+import type { Order } from "@mealhrs/domain";
 import { formatMoney } from "@mealhrs/domain";
 import { Check, Clock3 } from "lucide-react";
 import Link from "next/link";
@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { orderStatusLabel } from "./order-status";
 
 /** Receipt built only from the server order (H-20): totals, status and pickup PIN come from the API. */
-export function ConfirmationView({ order }: Readonly<{ order: CustomerOrder }>) {
+export function ConfirmationView({ order }: Readonly<{ order: Order }>) {
   const itemCount = order.items.reduce((count, item) => count + item.quantity, 0);
   const isPickup = order.fulfillmentMode === "pickup";
   const isPaid = order.paymentStatus === "paid";

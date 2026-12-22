@@ -8,6 +8,7 @@ import { Status } from "@/components/ui/status";
 import { ResultRow } from "./result-row";
 import styles from "./discovery.module.css";
 import { useCustomerActivity } from "@/lib/customer-activity-context";
+import { formatRating } from "@/lib/format-or-na";
 
 export function FollowingContent({
   allVendors,
@@ -41,7 +42,7 @@ export function FollowingContent({
             imageUrl={vendor.avatarUrl}
             imageAlt={vendor.name}
             title={vendor.name}
-            description={`${vendor.publicArea} · ${vendor.acceptsOrders ? "Available now" : "Paused"} · ${vendor.rating}`}
+            description={`${vendor.publicArea} · ${vendor.acceptsOrders ? "Available now" : "Paused"} · ${formatRating(vendor.rating)}`}
             meta={
               <Status tone={vendor.acceptsOrders ? "success" : "neutral"}>
                 {vendor.acceptsOrders ? "New menu today" : "Orders paused"}

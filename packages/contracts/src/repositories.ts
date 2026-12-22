@@ -79,12 +79,9 @@ export interface DeliveryRepository {
   checkEligibility(input: Readonly<{ vendorId: VendorId; areaId: AreaId }>): Promise<Result<DeliveryEligibility>>;
 }
 
-/** An order as its owner sees it: `pickupCode` is generated server-side and returned only to the owner. */
-export type CustomerOrder = Order & Readonly<{ pickupCode?: string | null }>;
-
 export interface CommerceRepository {
   getOrders(): Promise<Result<readonly Order[]>>;
-  getOrder(orderId: OrderId): Promise<Result<CustomerOrder>>;
+  getOrder(orderId: OrderId): Promise<Result<Order>>;
   /** Server-priced quote; checkout is allowed only when `issues` is empty. */
   quote(input: QuoteInput): Promise<Result<Quote>>;
   checkout(input: CheckoutInput): Promise<Result<CheckoutResponse>>;

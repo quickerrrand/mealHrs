@@ -3,6 +3,7 @@
 import {
   formatMoney,
   ngn,
+  type Money,
   type VendorEarningsPreview,
   type VendorPayoutAccountPreview,
   type VendorTransactionRecord,
@@ -19,12 +20,15 @@ import {
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { NOT_AVAILABLE, formatMoneyOrNA } from "@/lib/format-or-na";
 import { Notice } from "@/components/ui/notice";
 import { Status } from "@/components/ui/status";
 import { Metric, PageHead } from "./vendor-insights-primitives";
 import styles from "./vendor-insights.module.css";
 
 type TransactionFilter = "all" | "settled" | "pending";
+
+const deduction = (value: Money | null) => (value ? `−${formatMoney(value)}` : NOT_AVAILABLE);
 
 function downloadCsvStatement(
   transactions: readonly VendorTransactionRecord[],
@@ -43,9 +47,9 @@ function downloadCsvStatement(
     `"${t.reference}"`,
     `"${t.dateLabel}"`,
     t.gross.amount,
-    t.commission.amount,
-    t.processingFee.amount,
-    t.net.amount,
+    t.commission?.amount ?? "",
+    t.processingFee?.amount ?? "",
+    t.net?.amount ?? "",
     `"${t.status}"`,
   ]);
   const csvContent = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
@@ -81,6 +85,7 @@ export function VendorEarningsView({
   const [selectedTxn, setSelectedTxn] = useState<VendorTransactionRecord | null>(null);
 
   const multiplier = period === "month" ? 4 : 1;
+  const scaled = (value: Money | null) => (value ? ngn(value.amount * multiplier) : null);
 
   // Filtered transactions
   const filteredTransactions = useMemo(() => {
@@ -173,12 +178,12 @@ export function VendorEarningsView({
         />
         <Metric
           label="Collected (preview)"
-          value={formatMoney(ngn(earnings.collectedAmount.amount * multiplier))}
+          value={formatMoneyOrNA(scaled(earnings.collectedAmount))}
           detail="Illustrative figure; nothing has been transferred"
         />
         <Metric
           label="Owed to kitchen (preview)"
-          value={formatMoney(ngn(earnings.pendingPayoutAmount.amount * multiplier))}
+          value={formatMoneyOrNA(scaled(earnings.pendingPayoutAmount))}
           detail="Payouts are not available yet"
         />
       </div>
@@ -205,7 +210,7 @@ export function VendorEarningsView({
           </div>
           <div>
             <span>Payment processing charges (preview)</span>
-            <strong>−{formatMoney(ngn(earnings.processingFees.amount * multiplier))}</strong>
+            <strong>{deduction(scaled(earnings.processingFees))}</strong>
           </div>
           <div>
             <span>Adjustments / pre-order compensations</span>
@@ -217,7 +222,7 @@ export function VendorEarningsView({
           </div>
           <div className={styles.total}>
             <span>Net preview balance payable</span>
-            <strong>{formatMoney(ngn(earnings.previewBalance.amount * multiplier))}</strong>
+            <strong>{formatMoneyOrNA(scaled(earnings.previewBalance))}</strong>
           </div>
         </div>
         <div className={styles.notice}>{earnings.note}</div>
@@ -354,13 +359,13 @@ export function VendorEarningsView({
                 <div>
                   <small>Total fees (16.5%)</small>
                   <strong style={{ color: "var(--color-muted-strong)" }}>
-                    −{formatMoney(ngn(txn.commission.amount + txn.processingFee.amount))}
+                    {deduction(txn.commission && txn.processingFee ? ngn(txn.commission.amount + txn.processingFee.amount) : null)}
                   </strong>
                 </div>
                 <div className="cluster" style={{ gap: 8, alignItems: "center", justifyContent: "flex-end" }}>
                   <div style={{ textAlign: "right" }}>
                     <small>Net payout</small>
-                    <strong style={{ color: "var(--color-green-700)" }}>{formatMoney(txn.net)}</strong>
+                    <strong style={{ color: "var(--color-green-700)" }}>{formatMoneyOrNA(txn.net)}</strong>
                   </div>
                   <Status tone={txn.status === "settled" ? "success" : "warning"}>
                     {txn.status === "settled" ? "Settled" : "Pending"}
@@ -414,16 +419,16 @@ export function VendorEarningsView({
                   </div>
                   <div>
                     <span>MealHrs platform fee (15%)</span>
-                    <strong>−{formatMoney(selectedTxn.commission)}</strong>
+                    <strong>{deduction(selectedTxn.commission)}</strong>
                   </div>
                   <div>
                     <span>Payment gateway charge (1.5%)</span>
-                    <strong>−{formatMoney(selectedTxn.processingFee)}</strong>
+                    <strong>{deduction(selectedTxn.processingFee)}</strong>
                   </div>
                   <div className={styles.total}>
                     <span>Net payout to kitchen</span>
                     <strong style={{ color: "var(--color-green-700)" }}>
-                      {formatMoney(selectedTxn.net)}
+                      {formatMoneyOrNA(selectedTxn.net)}
                     </strong>
                   </div>
                 </div>

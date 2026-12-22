@@ -3,20 +3,13 @@ import type { FastifyInstance } from "fastify";
 import { and, asc, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { asAreaId } from "@mealhrs/domain";
+import { addressInputSchema } from "@mealhrs/contracts";
 import { addressesTable, getDb, usersTable } from "../db/index";
 import { requireUser } from "../plugins/auth";
 import { parseOrReply, sendError } from "../plugins/errors";
 
 type AddressRow = typeof addressesTable.$inferSelect;
 
-// shortcut: defined here until packages/contracts/src/api.ts gains an address input schema (lead-owned).
-const addressInputSchema = z.object({
-  label: z.string().trim().min(1).max(40),
-  line1: z.string().trim().min(5).max(200),
-  areaId: z.string().trim().min(1).max(128),
-  areaName: z.string().trim().min(1).max(80),
-  isDefault: z.boolean().optional(),
-});
 const addressParams = z.object({ addressId: z.string().trim().min(1).max(128) });
 
 const MAX_ADDRESSES = 20;
@@ -50,10 +43,9 @@ export async function accountRoutes(app: FastifyInstance) {
     return {
       id: user.id,
       name: user.name,
-      // shortcut: domain CustomerProfile has non-null email/defaultAddressId; "" means "not set" until the type allows null.
-      email: user.email ?? "",
+      email: user.email,
       phone: user.phone ?? "",
-      defaultAddressId: addresses.find((a) => a.isDefault)?.id ?? "",
+      defaultAddressId: addresses.find((a) => a.isDefault)?.id ?? null,
       status: user.status,
       role: user.role,
     };

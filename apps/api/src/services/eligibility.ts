@@ -21,10 +21,6 @@ const parseModes = (raw: string): string[] => {
   }
 };
 
-// shortcut: zone fees/minimums are still whole-naira columns (vendors.ts schema is platform-owned); convert here
-// until vendor_delivery_zones moves to *_kobo columns.
-const nairaToKobo = (naira: number) => Math.round(naira * 100);
-
 /**
  * The single DB-only delivery/pickup eligibility rule (H-13), used by GET /v1/delivery/eligibility and the quote.
  * Fails closed: unknown vendor, paused vendor, missing zone or disabled mode are never eligible.
@@ -66,8 +62,8 @@ export async function resolveEligibility(
   const modeEnabled = orderingMode === "immediate" ? zone.immediateEnabled : zone.scheduledEnabled;
   const zoneTerms = {
     ...base,
-    deliveryFeeKobo: nairaToKobo(zone.deliveryFeeNgn),
-    minimumOrderKobo: nairaToKobo(zone.minimumOrderNgn),
+    deliveryFeeKobo: zone.deliveryFeeKobo,
+    minimumOrderKobo: zone.minimumOrderKobo,
     estimate: zone.estimate,
   };
   if (!modeEnabled) {

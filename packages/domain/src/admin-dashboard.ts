@@ -8,14 +8,14 @@ import type { Vendor } from "./vendor";
 
 export type AdminAccess = Readonly<{ name: string; role: "super_admin" | "operations" | "support" | "finance"; workspaceReady: boolean }>;
 export type AdminVendorCompliance = Readonly<{
-  cacNumber: string;
+  cacNumber: string | null;
   foodSafetyCertified: boolean;
-  hygieneCertNumber: string;
-  kitchenAddress: string;
-  managerPhone: string;
-  bankName: string;
-  accountNumber: string;
-  accountName: string;
+  hygieneCertNumber: string | null;
+  kitchenAddress: string | null;
+  managerPhone: string | null;
+  bankName: string | null;
+  accountNumber: string | null;
+  accountName: string | null;
   kitchenPhotoUrl?: string | undefined;
 }>;
 export type AdminVendorReview = Readonly<{
@@ -103,21 +103,21 @@ export type AdminVendorPayoutRecord = Readonly<{
 }>;
 export type AdminFinancePreview = Readonly<{
   periodLabel: string;
-  grossOrderValue: Money;
-  platformRevenue: Money;
-  refundExposure: Money;
-  pendingSettlementPreview: Money;
+  grossOrderValue: Money | null;
+  platformRevenue: Money | null;
+  refundExposure: Money | null;
+  pendingSettlementPreview: Money | null;
   note: string;
   commissionRatePercent?: number | undefined;
   vendorPayouts?: readonly AdminVendorPayoutRecord[] | undefined;
 }>;
 export type AdminAnalyticsPreview = Readonly<{
   periodLabel: string;
-  activeCustomers: number;
-  activeVendors: number;
-  completedOrders: number;
-  completionRate: number;
-  topArea: string;
+  activeCustomers: number | null;
+  activeVendors: number | null;
+  completedOrders: number | null;
+  completionRate: number | null;
+  topArea: string | null;
   avgPrepMinutes?: number | undefined;
   avgTransitMinutes?: number | undefined;
   topDishes?: readonly Readonly<{ name: string; vendorName: string; ordersCount: number; grossSales: Money }>[] | undefined;
@@ -143,7 +143,7 @@ export type AdminPlatformSettings = Readonly<{
   emergencyKillSwitchEnabled?: boolean | undefined;
   emergencyNotice?: string | undefined;
   vendorReviewRequired: boolean;
-  supportEmail: string;
+  supportEmail: string | null;
   orderServiceFeeLabel: string;
   minOrderValue?: Money | undefined;
 }>;
@@ -165,7 +165,11 @@ export type AdminDashboardSnapshot = Readonly<{
   roles: readonly AdminRoleRecord[];
   auditLog: readonly AdminAuditEntry[];
   settings: AdminPlatformSettings;
+  flags: AdminPlatformFlags;
 }>;
+
+/** Real server feature flags; legal-gated features ship off. */
+export type AdminPlatformFlags = Readonly<{ payouts: boolean; restrictedGoods: boolean; paymentsMode: "paystack" | "simulator" | "disabled" }>;
 
 const COMMON_CITY_STATE: Record<string, string> = {
   abuja: "Abuja (FCT)",
@@ -248,7 +252,7 @@ export function deriveCoverageHubs(
   for (const item of vendors) {
     const { neighborhood, state } = parseVendorLocation(
       item.vendor.publicArea,
-      item.compliance?.kitchenAddress,
+      item.compliance?.kitchenAddress ?? undefined,
     );
     const key = `${state.toLowerCase()}:${neighborhood.toLowerCase()}`;
 
