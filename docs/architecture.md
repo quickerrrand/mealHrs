@@ -1,51 +1,50 @@
-# Frontend architecture
+# Architecture
+
+> Status reflects the audit-fixes branch; verify against code.
 
 ## Monorepo
 
-MealHrs uses pnpm workspaces and Turborepo.
+pnpm workspaces. Root scripts run each package with `pnpm -r`.
 
 ```text
-apps/web/              Next.js 16 App Router application
+apps/web/              Next.js 16 App Router (customer, vendor, admin)
+apps/api/              Fastify 5 REST API, Drizzle ORM, SQL migrations
 packages/domain/       Branded IDs and business entity types
-packages/contracts/    Result type, validation schemas, repository interfaces
-packages/mocks/        Fixture data and the current repository implementation
-packages/ui/           Shared CSS design tokens
-mockup/                Approved static visual reference (protected)
-docs/                  Project handover documentation
+packages/contracts/    Repository interfaces, API shapes, Zod schemas
+packages/mocks/        Fixtures and the mock repository adapter
+packages/ui/           Design tokens
+mockup/                Approved static design reference (protected)
 ```
-
-The web app uses route groups for `(customer)`, `(vendor)`, and `(admin)` and route files map those paths to feature modules. `src/features` owns feature UI and tests; `src/components` owns shells and reusable UI; `src/lib` owns provider setup, active-area support, and the repository composition root.
 
 ## Data flow
 
 ```text
-Server route/layout → AppRepositories interface → mockRepositories → typed fixtures
-                                          ↓
-                                    feature UI
-                                          ↓
-                      component state / React Query / Zustand as appropriate
+Route / layout (server) → AppRepositories (packages/contracts)
+                            ├─ mock adapter  → packages/mocks fixtures      (NEXT_PUBLIC_USE_HTTP_API != "true")
+                            └─ HTTP adapter  → API_URL → apps/api → Postgres (NEXT_PUBLIC_USE_HTTP_API == "true")
 ```
 
-`apps/web/src/lib/repositories.ts` is the single application composition point. It currently binds `mockRepositories`. A future HTTP adapter should implement the same contracts and replace this binding without forcing feature UI to understand transport.
+- `apps/web/src/lib/repositories.ts` is the only place that picks the adapter.
+- The browser never calls the API. Server components and server actions call it with the session token as `Authorization: Bearer`.
+- Production web builds refuse to start in mock mode.
 
-## Rendering and state
+## Web
 
-- Next App Router performs route/layout composition; browser-interactive modules are Client Components.
-- `Providers` installs TanStack Query with a 30-second stale time, one query retry, no window-focus refetch, and no mutation retry.
-- `CustomerContext` holds the selected area, preview sign-in state, and pending intent. It writes the selected area cookie client-side.
-- Zustand persists the cart and payment preview under `mealhrs-cart` in the browser.
-- Other dashboard, social, and form interactions intentionally use local component state for this preview.
+- Route groups `(customer)`, `(vendor)`, `(admin)` compose feature modules in `src/features/<feature>`.
+- Sign-in sets an httpOnly `mh_session` cookie on the web origin; browser JS cannot read the token.
+- `src/proxy.ts` redirects signed-out users away from vendor, admin, checkout, orders, and profile routes. This is UX only; the API is the authority.
+- Zustand keeps the cart in the browser. Prices shown at checkout come from the server quote.
 
-## Architectural decisions
+## API
 
-| Decision | Reason |
-| --- | --- |
-| Typed domain + contracts packages | Keeps UI independent of backend transport and prevents repeated ad-hoc record shapes. |
-| Mock adapter rather than temporary API | Enables complete frontend workflows without inventing a throwaway backend. |
-| Separate role route groups and shells | Keeps customer, vendor, and admin navigation/responsibilities isolated. |
-| Distinct immediate and Meal Drop models | Prevents scheduled capacity/cutoff behavior from leaking into on-demand order paths. |
-| Client persistence only for cart/payment preview | Makes the preview usable across refreshes without suggesting operational persistence. |
+- Fastify with one module per area in `apps/api/src/routes/`, business logic in `apps/api/src/services/`.
+- Env validated with zod at boot (`apps/api/src/env.ts`); production refuses unsafe settings (simulator payments, dev OTP codes, missing secrets).
+- Database: PostgreSQL via `DATABASE_URL`; PGlite (embedded, on disk in `.pgdata/`, in memory for tests) when unset outside production.
+- Migrations: plain SQL files in `apps/api/src/db/migrations/`, applied in order by `apps/api/src/db/migrate.ts` and recorded in `schema_migrations`.
+- Auth: phone OTP → server session (sha256 of the token stored). `requireUser(...roles)` guards routes.
+- Money: integer kobo with currency in the DB and API; converted to naira only for display.
+- Errors: `{ "error": { "code", "message", "issues"? } }`.
 
-## Current boundaries
+## Decisions
 
-There is no real HTTP client, database, authentication/session validation, authorization, mutation contract, payment provider, media service, messaging system, or notification service. Those concerns must be added behind contracts and enforced by the backend; they must not be inferred from the current frontend screens.
+See [decisions.md](decisions.md).

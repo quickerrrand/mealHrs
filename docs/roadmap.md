@@ -16,7 +16,7 @@ The requested sequence is Customer → Vendor → Super Admin → Backend. The f
 
 ## 4. Backend
 
-**Status: Planned.** Suggested implementation order:
+**Status: In progress** (`apps/api`). See [implementation status](implementation-status.md) for what is built. Remaining order:
 
 1. Identity, sessions, customer/vendor/admin roles, and server authorization.
 2. Persistent catalogue, vendor, address, delivery-zone, and availability models.

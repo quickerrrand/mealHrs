@@ -3,7 +3,8 @@
 ## Stack
 
 - Next.js 16, React 19, TypeScript 5.9, App Router
-- pnpm workspaces and Turborepo
+- pnpm workspaces (root scripts run `pnpm -r`)
+- Fastify 5, Drizzle ORM, PostgreSQL/PGlite (`apps/api`)
 - Tailwind CSS/PostCSS plus project CSS tokens and CSS modules
 - TanStack Query, Zustand, React Hook Form, Zod
 - Radix Dialog, CVA, Lucide
@@ -13,6 +14,7 @@
 
 ```bash
 pnpm dev
+pnpm dev:api
 pnpm typecheck
 pnpm lint
 pnpm test
@@ -40,4 +42,4 @@ Use package-scoped commands during focused work, for example `pnpm --filter @mea
 
 ## Security and reliability boundary
 
-The frontend cannot authorize an actor, validate a payment, protect Admin routes, reserve Meal Drop capacity, or provide an immutable audit log. Treat all of those as backend concerns. Never add secrets to client bundles or encode security policy solely in display logic.
+The frontend cannot authorize an actor, validate a payment, protect Admin routes, reserve Meal Drop capacity, or provide an immutable audit log. Those are enforced in `apps/api`; web-side checks are UX only. Never add secrets to client bundles or encode security policy solely in display logic.

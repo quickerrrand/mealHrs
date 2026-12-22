@@ -4,11 +4,12 @@
   "private": true,
   "packageManager": "pnpm@12.3.4",
   "scripts": {
-    "dev": "turbo dev --filter=@mealhrs/web",
-    "build": "turbo build",
-    "lint": "turbo lint",
-    "typecheck": "turbo typecheck",
-    "test": "turbo test",
+    "dev": "pnpm --filter @mealhrs/web dev",
+    "dev:api": "pnpm --filter @mealhrs/api dev",
+    "build": "pnpm -r --no-bail run build",
+    "lint": "pnpm -r --no-bail run lint",
+    "typecheck": "pnpm -r --no-bail run typecheck",
+    "test": "pnpm -r --no-bail run test",
     "test:e2e": "pnpm --filter @mealhrs/web test:e2e"
   },
   "devDependencies": {
