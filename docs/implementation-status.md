@@ -1,6 +1,8 @@
 # Implementation status
 
 > Status reflects the audit-fixes branch; verify against code.
+>
+> Everything still needed before launch is tracked in the [go-live checklist](operations/go-live-checklist.md).
 
 - **Built**: server-side code exists and is enforced by `apps/api` in HTTP mode.
 - **Built, switched off (flag)**: code exists but the flag ships off; do not turn it on without the stated sign-off.
