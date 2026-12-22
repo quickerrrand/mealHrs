@@ -24,6 +24,9 @@ import {
   vendorFollowsTable,
 } from "./index";
 
+// Fulfilment dates are ISO (YYYY-MM-DD), relative to seeding time so demo drops stay current.
+const isoDateInDays = (days: number): string => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]", "postgres", "db"]);
 
 /**
@@ -396,7 +399,7 @@ export async function seedDatabase() {
       vendorId: "vendor-amaka",
       dishId: "dish-jollof-chicken",
       title: "Sunday Family Jollof Feast Batch",
-      batchDate: "Sunday, Nov 29",
+      batchDate: isoDateInDays(4),
       cutoffTime: "Saturday 12:00 PM",
       portionsMax: 40,
       portionsReserved: 28,
@@ -408,7 +411,7 @@ export async function seedDatabase() {
       vendorId: "vendor-mama-k",
       dishId: "dish-egusi-pounded-yam",
       title: "Weekend Owerri Fisherman Pot Drop",
-      batchDate: "Friday, Nov 27",
+      batchDate: isoDateInDays(3),
       cutoffTime: "Thursday 4:00 PM",
       portionsMax: 25,
       portionsReserved: 19,
@@ -420,7 +423,7 @@ export async function seedDatabase() {
       vendorId: "vendor-butter-crumb",
       dishId: "dish-artisan-sourdough",
       title: "Saturday French Butter Brioche Drop",
-      batchDate: "Saturday, Nov 28",
+      batchDate: isoDateInDays(2),
       cutoffTime: "Friday 8:00 PM",
       portionsMax: 30,
       portionsReserved: 30,

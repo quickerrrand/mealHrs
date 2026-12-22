@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, vendorsTable, dishesTable, vendorDeliveryZonesTable, savedPostsTable, vendorFollowsTable } from "../db/index";
-import { asVendorId, asSocialPostId } from "@mealhrs/domain";
+import { asOfferId, asVendorId, asSocialPostId, type SocialPost } from "@mealhrs/domain";
 import { toMenuOffer, toPublicDish, toPublicVendor } from "./catalog-mappers";
 import { parseOrReply } from "../plugins/errors";
 
@@ -30,6 +30,26 @@ export const vendorIdFromPostId = (postId: string) => (postId.startsWith(POST_PR
 
 const approvedIn = (ids: string[]) => and(eq(vendorsTable.status, "approved"), inArray(vendorsTable.id, ids));
 
+/** The synthesised post for a kitchen, shared by the feed, saved posts and search. */
+function toPost(vendor: VendorRow, featuredDish: DishRow | undefined): SocialPost {
+  return {
+    id: asSocialPostId(`${POST_PREFIX}${vendor.id}`),
+    vendorId: asVendorId(vendor.id),
+    caption: vendor.description,
+    publishedAt: vendor.createdAt.toISOString(),
+    media: {
+      kind: "image",
+      src: featuredDish?.imageUrl || vendor.coverUrl || "/assets/hero-jollof.png",
+      width: 1080,
+      height: 1920,
+      alt: `${vendor.name} featured dish`,
+    },
+    // No likes/comments backend yet: report zero rather than invented counts.
+    engagement: NO_ENGAGEMENT,
+    ...(featuredDish ? { linkedOfferId: asOfferId(`offer-${featuredDish.id}`) } : {}),
+  };
+}
+
 /** Feed cards for these kitchens: one synthesised post each, featuring their first non-archived dish. */
 async function feedItems(vendors: VendorRow[]) {
   const dishes: DishRow[] = vendors.length
@@ -41,22 +61,7 @@ async function feedItems(vendors: VendorRow[]) {
   return vendors.map((vendor) => {
     const featuredDish = dishes.find((d) => d.vendorId === vendor.id);
     return {
-      post: {
-        id: asSocialPostId(`${POST_PREFIX}${vendor.id}`),
-        vendorId: asVendorId(vendor.id),
-        caption: vendor.description,
-        publishedAt: vendor.createdAt.toISOString(),
-        media: {
-          kind: "image" as const,
-          src: featuredDish?.imageUrl || vendor.coverUrl || "/assets/hero-jollof.png",
-          width: 1080,
-          height: 1920,
-          alt: `${vendor.name} featured dish`,
-        },
-        // No likes/comments backend yet: report zero rather than invented counts.
-        engagement: NO_ENGAGEMENT,
-        ...(featuredDish ? { linkedOfferId: `offer-${featuredDish.id}` } : {}),
-      },
+      post: toPost(vendor, featuredDish),
       vendor: toPublicVendor(vendor),
       dish: featuredDish ? toPublicDish(featuredDish) : undefined,
       offer: featuredDish ? toMenuOffer(featuredDish) : undefined,
@@ -122,21 +127,12 @@ export async function discoveryRoutes(app: FastifyInstance) {
     const matchedDishes = dishes.filter((d) => matches(d.name) || matches(d.category) || matches(d.description));
 
     return {
-      dishes: matchedDishes.map((d) => {
+      dishes: matchedDishes.flatMap((d) => {
         const vendor = vendors.find((v) => v.id === d.vendorId);
-        return { dish: toPublicDish(d), offer: toMenuOffer(d), vendor: vendor ? toPublicVendor(vendor) : undefined };
+        return vendor ? [{ dish: toPublicDish(d), offer: toMenuOffer(d), vendor: toPublicVendor(vendor) }] : [];
       }),
       vendors: matchedVendors.map(toPublicVendor),
-      posts: matchedVendors.map((v) => ({
-        id: `post-${v.id}`,
-        vendorId: asVendorId(v.id),
-        title: v.name,
-        videoUrl: "/assets/reels/jollof-plating.mp4",
-        caption: v.description,
-        likesCount: 0,
-        commentsCount: 0,
-        timestamp: v.createdAt.toISOString(),
-      })),
+      posts: matchedVendors.map((v) => toPost(v, dishes.find((d) => d.vendorId === v.id))),
     };
   });
 

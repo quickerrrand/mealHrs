@@ -132,9 +132,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Owner, vendor of the order, or admin; anyone else gets null (reported as 404 so ids can't be probed). */
 export async function findOrderForUser(idOrReference: string, user: AuthUser): Promise<{ row: OrderRow; viewer: OrderViewer } | null> {
   const db = getDb();
-  const match = UUID.test(idOrReference)
-    ? or(eq(ordersTable.id, idOrReference), eq(ordersTable.reference, idOrReference))
-    : eq(ordersTable.reference, idOrReference);
+  // Ids are not always UUIDs (seeded orders), so match either column; ownership is checked below.
+  const match = or(eq(ordersTable.id, idOrReference), eq(ordersTable.reference, idOrReference));
   const [row]: OrderRow[] = await db.select().from(ordersTable).where(match).limit(1);
   if (!row) return null;
   if (row.customerId === user.id) return { row, viewer: "owner" };
