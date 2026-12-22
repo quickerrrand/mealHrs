@@ -9,8 +9,11 @@ export default async function VendorContentPage() {
     <VendorContentView
       contentDrafts={result.data.contentDrafts}
       menu={result.data.menu}
+      mealDrops={result.data.mealDrops}
       posts={result.data.posts}
       postInsights={result.data.postInsights}
+      httpMode={process.env.USE_HTTP_API === "true" || process.env.NEXT_PUBLIC_USE_HTTP_API === "true"}
+      now={new Date().toISOString()}
     />
   );
 }

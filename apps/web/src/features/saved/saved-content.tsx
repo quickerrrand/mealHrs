@@ -1,6 +1,6 @@
 "use client";
 
-import type { MealListing } from "@mealhrs/contracts";
+import type { FeedItem, MealListing } from "@mealhrs/contracts";
 import type { Vendor } from "@mealhrs/domain";
 import { Sparkles, Store, UtensilsCrossed } from "lucide-react";
 import Link from "next/link";
@@ -17,14 +17,17 @@ import { useCustomerActivity } from "@/lib/customer-activity-context";
 export function SavedContent({
   allMeals = [],
   allVendors = [],
+  savedPosts = [],
   tabs: fallbackTabs,
 }: Readonly<{
   allMeals?: readonly MealListing[];
   allVendors?: readonly Vendor[];
+  savedPosts?: readonly FeedItem[];
   tabs?: readonly TabItem[];
 }>) {
-  const { isMealSaved, isVendorSaved, toggleSaveVendor } =
+  const { isMealSaved, isVendorSaved, toggleSaveVendor, isPostSaved, toggleSavePost, savedPostsLoaded } =
     useCustomerActivity();
+  const visiblePosts = savedPosts.filter((item) => !savedPostsLoaded || isPostSaved(item.post.id));
 
   const savedMeals = useMemo(
     () => allMeals.filter((m) => isMealSaved(m.dish.id) || isMealSaved(m.offer.id)),
@@ -36,7 +39,7 @@ export function SavedContent({
     [allVendors, isVendorSaved],
   );
 
-  if (fallbackTabs && allMeals.length === 0 && allVendors.length === 0) {
+  if (fallbackTabs && allMeals.length === 0 && allVendors.length === 0 && savedPosts.length === 0) {
     return <SegmentedTabs items={fallbackTabs} />;
   }
 
@@ -68,8 +71,18 @@ export function SavedContent({
     },
     {
       id: "posts",
-      label: "Food stories",
-      panel: (
+      label: `Food stories (${visiblePosts.length})`,
+      panel: visiblePosts.length > 0 ? (
+        <div className={styles.resultList}>
+          {visiblePosts.map(({ post, vendor }) => {
+            const image = post.media.kind === "carousel" ? post.media.items[0]?.src : post.media.kind === "video" ? post.media.poster : post.media.src;
+            return <div key={post.id} style={{ display: "grid", gridTemplateColumns: "1fr auto", alignItems: "center", gap: 12 }}>
+              <ResultRow href={`/discover?post=${encodeURIComponent(post.id)}`} imageUrl={image || "/assets/dish-placeholder.svg"} imageAlt={post.caption} title={post.caption} description={vendor.name} meta={<Status tone="success">Saved</Status>} />
+              <Button size="sm" variant="ghost" onClick={() => toggleSavePost(post.id)} aria-label={`Remove saved post: ${post.caption}`}>Remove</Button>
+            </div>;
+          })}
+        </div>
+      ) : (
         <EmptyState
           icon={<Sparkles />}
           title="Your saved food stories live here"

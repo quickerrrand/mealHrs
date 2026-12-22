@@ -1,28 +1,29 @@
 # Implementation status and limitations
 
-Status terms: **Implemented** means the described frontend code exists. **Mocked/local preview** means it functions in the UI using fixtures or component/browser state but is not durable or authoritative. **Planned** means no production implementation exists.
+MealHrs has a Next.js web app and a Fastify API backed by PostgreSQL (or the embedded local database for development). A screen's presence does not mean its actions are durable. Check the API route and repository adapter before treating a control as live.
 
-## Implemented frontend surfaces
+| Area | Current behavior |
+| --- | --- |
+| Accounts and access | Customer registration and sign-in use database-backed sessions. Vendor and admin accounts are provisioned by an operator. Vendor and admin routes check the server session and role. |
+| Customer discovery | Feed and search read saved vendor photo/carousel posts, including due scheduled posts. Dish, kitchen, and pre-order reads have API endpoints. Signed-in users can follow kitchens, save posts, like posts, comment, and react to comments. The Following feed and Saved page read saved relationships. Sharing and reposting are still local preview interactions. |
+| Customer checkout | The server validates and prices immediate orders and creates idempotent **pending, unpaid** orders. Payment is intentionally disabled; these orders do not enter the vendor fulfillment queue. |
+| Vendor immediate menu | Approved vendors can create, edit, pause, archive, and update daily stock for immediate dishes through authenticated API routes. Public catalog reads reflect these records. Creating a dish does not publish a Discovery post. |
+| Vendor pre-orders | Approved vendors can create, edit, duplicate, pause, resume, and cancel batches through authenticated API routes. The server validates cutoff, fulfillment window, capacity, dish ownership, and saved status. Public batch and offer reads use the saved schedule. Customer reservations are disabled in live mode until an authoritative order flow exists. |
+| Weekly Meal Plans | Vendors can configure a fixed weekly menu without paying to activate the feature. Published plans are public. Customers can request a future week; requests are saved as **pending payment**, can be cancelled, and do not reserve capacity, renew, or create fulfillment orders. See [Weekly Meal Plans](weekly-meal-plans.md). |
+| Vendor content | Approved vendors can save drafts, schedule, publish, edit, hide, and unlink photo/carousel posts using existing dish photos. Published posts appear in Discovery. Binary photo/video upload and engagement actions are still unavailable or preview-only. |
+| Vendor fulfillment | Approved vendors can save delivery zones, fees, pickup settings, ordering hours, and order acceptance rules. Public delivery eligibility and immediate checkout use those saved rules. |
+| Other vendor operations | Storefront, earnings, and analytics controls remain preview or fixture-backed unless a corresponding API mutation is present. |
+| Super Admin | The role is protected, but most moderation, vendor review, finance, coverage, and audit actions are fixture or local preview state. |
 
-| Area | Status | Notes |
-| --- | --- | --- |
-| Customer discovery | Implemented / Mocked-local preview | Reels, search, categories, dish/kitchen/drop pages, saved/following/notifications and interaction sheets are present; social effects are local. |
-| Customer commerce | Implemented / Mocked-local preview | Cart, checkout, payment-result, orders, reviews, support/disputes are present; payment and order submission are simulations. |
-| Customer account | Implemented / Mocked-local preview | Auth, profile, addresses, and settings routes are present; sign-in and data edits are not real accounts. |
-| Vendor | Implemented / Mocked-local preview | Onboarding, overview, orders, menu, Meal Drops, content, delivery, earnings, analytics, storefront, and settings are present. Operational actions remain local. |
-| Super Admin | Implemented / Mocked-local preview | Access, overview, vendors, customers, orders, disputes, moderation, delivery, finance, analytics, roles, audit, settings are navigable frontend screens. |
-| Shared foundations | Implemented | Typed domain/contracts/mocks, repository composition, design tokens, shells, responsive navigation, and test configuration are present. |
+## Release blockers
 
-## Known limitations
+- Payment integration is explicitly deferred. Pending unpaid orders cannot be fulfilled.
+- Pre-order batch schedules and capacity are server-validated, but accepting customer reservations still needs an atomic capacity hold, payment outcome handling, and fulfillment order flow.
+- Weekly-plan requests are an expression of interest, not active subscriptions. Recurring billing, customer consent, paid capacity activation, weekly order creation, and skip/pause/cancel rules for active subscriptions remain to be built.
+- There is no binary media upload or video publishing. Vendor posts can use existing dish photos; menu and post image URLs must be MealHrs assets or HTTPS URLs on the configured `MEDIA_ALLOWED_HOST`.
+- Inventory is checked at checkout but is not reserved for unpaid orders. Implement an atomic reservation and expiry policy when payment and fulfillment are introduced.
+- Customer facing availability still needs a complete read path for every saved ordering rule, including pre-order pauses and scheduled delivery zones.
+- Notifications, messaging, reviews, sharing, and most admin actions need authenticated, durable APIs. Public comments also need moderation and abuse controls before release.
+- Production deployment still needs a managed database, secrets, observability, migration and backup procedures, and end-to-end operational testing.
 
-- No real API, database, server mutation, authentication, authorization, or role protection.
-- No payment gateway, charge, refund, payout, settlement, or financial ledger.
-- No durable orders, cart synchronization, inventory reservation, Meal Drop capacity reservation, delivery dispatch, messaging, notification, or media upload.
-- Admin access is a preview acknowledgement, not access control. Admin finance, analytics, audit, and marketplace actions are fixture displays/local UI state.
-- Vendor menu additions, availability edits, Meal Drop changes, content actions, zones, storefront, and settings are not published to the customer experience.
-- Current eligibility logic and metrics are intentionally narrow fixture examples, not production business policy.
-- Most changes reset on refresh; cart/payment preview is the explicit browser-persisted exception.
-
-## Review guidance
-
-Review a proposed change against the role shell, feature module, corresponding domain type, contract, mock adapter, and test. If it claims a real effect, verify the server-side authority exists; currently it does not.
+The approved UI reference remains `mockup/`. Preserve explicit preview labels on local-only actions until a real server mutation and customer read path exist.

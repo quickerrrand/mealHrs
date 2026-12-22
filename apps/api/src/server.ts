@@ -1,7 +1,14 @@
 import fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
-import crypto from "node:crypto";
-import { eq, desc } from "drizzle-orm";
+import { createPendingOrder } from "./checkout";
+import { currentUser, registerAuth } from "./auth";
+import { immediateOffer, registerVendorCatalog, vendorDishRecord } from "./vendor-catalog";
+import { registerVendorDrops, publicMealDrop, mealDropDishes } from "./vendor-drops";
+import { registerVendorPosts, socialPost, postListing, postEngagement } from "./vendor-posts";
+import { registerWeeklyPlans } from "./weekly-plans";
+import { registerSocial } from "./social";
+import { immediateOrdersOpen, registerVendorDelivery, savedPickup, savedSchedule, zoneRecord } from "./vendor-delivery";
+import { and, eq, desc, sql } from "drizzle-orm";
 import {
   getDb,
   usersTable,
@@ -12,6 +19,9 @@ import {
   ordersTable,
   coverageHubsTable,
   auditLogsTable,
+  postsTable,
+  vendorFollowsTable,
+  savedPostsTable,
 } from "./db/index";
 import {
   asAreaId,
@@ -32,19 +42,7 @@ let platformKillswitch = {
 };
 
 export function toMenuOffer(dish: typeof dishesTable.$inferSelect) {
-  return {
-    id: `offer-${dish.id}`,
-    dishId: asDishId(dish.id),
-    vendorId: asVendorId(dish.vendorId),
-    orderingMode: "immediate" as const,
-    price: ngn(dish.priceNgn),
-    isAvailable: dish.isAvailable,
-    availability: dish.isAvailable
-      ? { status: "available_now" as const, preparationEstimate: "25–35 min" }
-      : { status: "unavailable" as const, reason: "Sold out for today" },
-    availableFulfillment: ["delivery", "pickup"] as const,
-    type: "immediate" as const,
-  };
+  return immediateOffer(dish);
 }
 
 export function buildServer(): FastifyInstance {
@@ -67,102 +65,78 @@ export function buildServer(): FastifyInstance {
 
   // Enable CORS for web frontend
   app.register(cors, {
-    origin: true,
+    origin: process.env.CORS_ORIGIN ?? false,
+    credentials: true,
     methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
   });
 
+  registerAuth(app);
+  registerVendorCatalog(app);
+  registerVendorDrops(app);
+  registerVendorPosts(app);
+  registerVendorDelivery(app);
+  registerWeeklyPlans(app);
+  registerSocial(app);
+
   // Health check
-  app.get("/v1/health", async () => {
-    return {
-      status: "ok",
-      service: "mealhrs-api",
-      time: new Date().toISOString(),
-      killswitchActive: platformKillswitch.killswitchActive,
-    };
+  app.get("/v1/health", async (_req, reply) => {
+    try {
+      await getDb().execute(sql`select 1`);
+      return {
+        status: "ok",
+        service: "mealhrs-api",
+        time: new Date().toISOString(),
+        killswitchActive: platformKillswitch.killswitchActive,
+      };
+    } catch {
+      return reply.code(503).send({ status: "unavailable", service: "mealhrs-api" });
+    }
   });
 
   /* -------------------------------------------------------------------------- */
   /* DISCOVERY & SOCIAL FEED                                                    */
   /* -------------------------------------------------------------------------- */
 
-  app.get("/v1/discovery/feed", async (req) => {
+  app.get("/v1/discovery/feed", async (req, reply) => {
     const query = req.query as { mode?: string; areaId?: string; cursor?: string };
+    const bad = () => reply.code(400).send({ error: { code: "invalid_input", message: "Invalid feed query." } });
+    if (query.mode && !["near_me", "following", "explore_nigeria", "for_you"].includes(query.mode)) return bad();
     const db = getDb();
+    const viewer = query.mode === "following" ? await currentUser(req) : null;
+    if (query.mode === "following" && !viewer) return reply.code(401).send({ error: { code: "unauthorized", message: "Sign in to view followed kitchens." } });
+    const followedIds = viewer ? new Set((await db.select().from(vendorFollowsTable).where(eq(vendorFollowsTable.userId, viewer.id))).map((follow: typeof vendorFollowsTable.$inferSelect) => follow.vendorId)) : null;
     const vendors = await db.select().from(vendorsTable).where(eq(vendorsTable.status, "approved"));
-    const dishes = await db.select().from(dishesTable);
-
-    let filteredVendors = vendors;
-    if (query.mode === "following") {
-      filteredVendors = vendors.slice(0, 2);
-    } else if (query.mode === "near_me" && query.areaId === "area-ikeja") {
-      filteredVendors = [];
+    const rows = await db.select().from(postsTable);
+    type FeedRow = { post: typeof postsTable.$inferSelect; vendor: typeof vendorsTable.$inferSelect | undefined; at: Date | null };
+    const visible = (rows as Array<typeof postsTable.$inferSelect>).map((post): FeedRow => ({
+      post, vendor: vendors.find((v: typeof vendorsTable.$inferSelect) => v.id === post.vendorId),
+      at: post.status === "published" ? post.publishedAt : post.status === "scheduled" ? post.scheduledAt : null,
+    })).filter((item: FeedRow) => item.vendor && item.at && item.at.getTime() <= Date.now() &&
+      (query.mode !== "following" || followedIds?.has(item.post.vendorId)) &&
+      (query.mode !== "near_me" || !query.areaId || item.vendor.publicArea.toLowerCase().includes(query.areaId.replace(/^area-/, "").replace(/-/g, " ").toLowerCase())))
+      .sort((a: FeedRow, b: FeedRow) => b.at!.getTime() - a.at!.getTime() || b.post.id.localeCompare(a.post.id));
+    let start = 0;
+    if (query.cursor) {
+      if (!/^[A-Za-z0-9_-]{1,512}$/.test(query.cursor)) return bad();
+      try {
+        const cursor = JSON.parse(Buffer.from(query.cursor, "base64url").toString()) as { at: string; id: string };
+        const at = Date.parse(cursor.at);
+        if (!Number.isFinite(at) || typeof cursor.id !== "string" || cursor.id.length > 128) return bad();
+        start = visible.findIndex((item: FeedRow) => item.at!.getTime() < at || item.at!.getTime() === at && item.post.id.localeCompare(cursor.id) < 0);
+        if (start < 0) start = visible.length;
+      } catch { return bad(); }
     }
-
-    const start = query.cursor ? Number.parseInt(query.cursor, 10) : 0;
-    const pagedVendors = filteredVendors.slice(start, start + 6);
-
-    const items = pagedVendors.map((vendor: typeof vendorsTable.$inferSelect) => {
-      const vendorDishes = dishes.filter((d: typeof dishesTable.$inferSelect) => d.vendorId === vendor.id);
-      const featuredDish = vendorDishes[0];
-
-      return {
-        post: {
-          id: asSocialPostId(`post-${vendor.id}`),
-          vendorId: asVendorId(vendor.id),
-          caption: vendor.description,
-          publishedAt: new Date().toISOString(),
-          media: {
-            kind: "image" as const,
-            src: featuredDish?.imageUrl || vendor.coverUrl || "/assets/hero-jollof.png",
-            width: 1080,
-            height: 1920,
-            alt: `${vendor.name} featured dish`,
-          },
-          engagement: { likes: 142, comments: 18, saves: 0 },
-          ...(featuredDish ? { linkedOfferId: `offer-${featuredDish.id}` } : {}),
-        },
-        vendor: {
-          id: asVendorId(vendor.id),
-          slug: vendor.slug,
-          name: vendor.name,
-          handle: vendor.handle,
-          description: vendor.description,
-          publicArea: vendor.publicArea,
-          category: vendor.category,
-          verified: vendor.verified,
-          rating: Number(vendor.rating),
-          reviewCount: vendor.reviewCount,
-          avatarUrl: vendor.avatarUrl,
-          coverUrl: vendor.coverUrl,
-          acceptsOrders: vendor.acceptsOrders,
-          fulfillmentModes: JSON.parse(vendor.fulfillmentModes),
-        },
-        dish: featuredDish
-          ? {
-              id: asDishId(featuredDish.id),
-              vendorId: asVendorId(featuredDish.vendorId),
-              name: featuredDish.name,
-              slug: featuredDish.slug,
-              description: featuredDish.description,
-              category: featuredDish.category,
-              imageUrl: featuredDish.imageUrl,
-              allergens: JSON.parse(featuredDish.allergens),
-              optionGroups: JSON.parse(featuredDish.optionGroups),
-            }
-          : undefined,
-        offer: featuredDish ? toMenuOffer(featuredDish) : undefined,
-      };
-    });
-
-    const nextCursor = start + items.length < filteredVendors.length ? String(start + items.length) : null;
-    return { items, nextCursor };
+    const page = visible.slice(start, start + 6);
+    const engagement = await postEngagement(page.map((item: FeedRow) => item.post.id));
+    const items = await Promise.all(page.map((item: FeedRow) => postListing(item.post, item.vendor!, engagement.get(item.post.id))));
+    const last = page.at(-1);
+    return { items, nextCursor: last && start + page.length < visible.length ? Buffer.from(JSON.stringify({ at: last.at!.toISOString(), id: last.post.id })).toString("base64url") : null };
   });
-
   app.get("/v1/discovery/search", async (req) => {
     const { query = "", areaId = "" } = req.query as { query?: string; areaId?: string };
     const db = getDb();
     const vendors = await db.select().from(vendorsTable).where(eq(vendorsTable.status, "approved"));
-    const dishes = await db.select().from(dishesTable);
+    const dishes = await db.select().from(dishesTable).where(eq(dishesTable.archived, false));
 
     const normalized = query.trim().toLowerCase();
     const matches = (v: string) => v.toLowerCase().includes(normalized);
@@ -187,6 +161,8 @@ export function buildServer(): FastifyInstance {
           slug: d.slug,
           description: d.description,
           category: d.category,
+          imageUrl: d.imageUrl,
+          imageUrls: JSON.parse(d.imageUrls),
           allergens: JSON.parse(d.allergens),
           optionGroups: JSON.parse(d.optionGroups),
         },
@@ -212,17 +188,13 @@ export function buildServer(): FastifyInstance {
       };
     });
 
-    const posts = matchedVendors.map((v: typeof vendorsTable.$inferSelect) => ({
-      id: `post-${v.id}`,
-      vendorId: asVendorId(v.id),
-      title: `${v.name} Freshly Cooked`,
-      videoUrl: "/assets/reels/jollof-plating.mp4",
-      caption: v.description,
-      likesCount: 120,
-      commentsCount: 14,
-      timestamp: "Today",
-    }));
-
+    const dbPosts = await db.select().from(postsTable);
+    const matchedPosts = dbPosts.filter((post: typeof postsTable.$inferSelect) =>
+      matchedVendors.some((vendor: typeof vendorsTable.$inferSelect) => vendor.id === post.vendorId) &&
+      (post.status === "published" && !!post.publishedAt && post.publishedAt.getTime() <= Date.now() ||
+       post.status === "scheduled" && !!post.scheduledAt && post.scheduledAt.getTime() <= Date.now()));
+    const searchEngagement = await postEngagement(matchedPosts.map((post: typeof postsTable.$inferSelect) => post.id));
+    const posts = matchedPosts.map((post: typeof postsTable.$inferSelect) => socialPost(post, searchEngagement.get(post.id)));
     return {
       dishes: mealListings,
       vendors: matchedVendors.map((v: typeof vendorsTable.$inferSelect) => ({
@@ -245,59 +217,74 @@ export function buildServer(): FastifyInstance {
     };
   });
 
-  app.get("/v1/discovery/saved-posts", async () => {
+  app.get("/v1/discovery/saved-posts", async (req, reply) => {
+    const user = await currentUser(req);
+    if (!user) return reply.code(401).send({ error: { code: "unauthorized", message: "Sign in required." } });
     const db = getDb();
-    const vendors = await db.select().from(vendorsTable).limit(2);
-    return vendors.map((v: typeof vendorsTable.$inferSelect) => ({
-      post: {
-        id: `post-${v.id}`,
-        vendorId: asVendorId(v.id),
-        title: `${v.name} Daily Feature`,
-        videoUrl: "/assets/reels/jollof-plating.mp4",
-        caption: v.description,
-        likesCount: 215,
-        commentsCount: 30,
-        timestamp: "Yesterday",
-      },
-      vendor: {
-        id: asVendorId(v.id),
-        slug: v.slug,
-        name: v.name,
-        handle: v.handle,
-        description: v.description,
-        publicArea: v.publicArea,
-        category: v.category,
-        verified: v.verified,
-        rating: Number(v.rating),
-        reviewCount: v.reviewCount,
-        avatarUrl: v.avatarUrl,
-        coverUrl: v.coverUrl,
-        acceptsOrders: v.acceptsOrders,
-        fulfillmentModes: JSON.parse(v.fulfillmentModes),
-      },
-    }));
+    const bookmarks = await db.select().from(savedPostsTable).where(eq(savedPostsTable.userId, user.id));
+    const posts = await db.select().from(postsTable);
+    const approvedVendors = await db.select().from(vendorsTable).where(eq(vendorsTable.status, "approved"));
+    const now = Date.now();
+    const visible = bookmarks.flatMap((bookmark: typeof savedPostsTable.$inferSelect) => {
+      const post = posts.find((item: typeof postsTable.$inferSelect) => item.id === bookmark.postId);
+      const vendor = post ? approvedVendors.find((item: typeof vendorsTable.$inferSelect) => item.id === post.vendorId) : undefined;
+      return post && vendor && (post.status === "published" && !!post.publishedAt && post.publishedAt.getTime() <= now || post.status === "scheduled" && !!post.scheduledAt && post.scheduledAt.getTime() <= now) ? [{ post, vendor }] : [];
+    });
+    const engagement = await postEngagement(visible.map((item: { post: typeof postsTable.$inferSelect }) => item.post.id));
+    return Promise.all(visible.map((item: { post: typeof postsTable.$inferSelect; vendor: typeof vendorsTable.$inferSelect }) => postListing(item.post, item.vendor, engagement.get(item.post.id))));
+  });
+  app.put("/v1/discovery/saved-posts/:postId", async (req, reply) => {
+    const user = await currentUser(req);
+    if (!user) return reply.code(401).send({ error: { code: "unauthorized", message: "Sign in required." } });
+    const { postId } = req.params as { postId: string };
+    if (!postId || postId.length > 128) return reply.code(400).send({ error: { code: "invalid_input", message: "Invalid post ID." } });
+    const db = getDb();
+    const post = (await db.select().from(postsTable).where(eq(postsTable.id, postId)))[0];
+    const vendor = post ? (await db.select().from(vendorsTable).where(eq(vendorsTable.id, post.vendorId)))[0] : null;
+    const publicPost = post && vendor?.status === "approved" && (post.status === "published" && !!post.publishedAt && post.publishedAt.getTime() <= Date.now() || post.status === "scheduled" && !!post.scheduledAt && post.scheduledAt.getTime() <= Date.now());
+    if (!publicPost) return reply.code(404).send({ error: { code: "not_found", message: "Post not found." } });
+    await db.insert(savedPostsTable).values({ userId: user.id, postId }).onConflictDoNothing();
+    return { saved: true };
+  });
+  app.delete("/v1/discovery/saved-posts/:postId", async (req, reply) => {
+    const user = await currentUser(req);
+    if (!user) return reply.code(401).send({ error: { code: "unauthorized", message: "Sign in required." } });
+    const { postId } = req.params as { postId: string };
+    if (!postId || postId.length > 128) return reply.code(400).send({ error: { code: "invalid_input", message: "Invalid post ID." } });
+    await getDb().delete(savedPostsTable).where(and(eq(savedPostsTable.userId, user.id), eq(savedPostsTable.postId, postId)));
+    return { saved: false };
   });
 
-  app.get("/v1/discovery/followed-vendors", async () => {
+  app.get("/v1/discovery/followed-vendors", async (req, reply) => {
+    const user = await currentUser(req);
+    if (!user) return reply.code(401).send({ error: { code: "unauthorized", message: "Sign in required." } });
     const db = getDb();
-    const vendors = await db.select().from(vendorsTable).limit(3);
-    return vendors.map((v: typeof vendorsTable.$inferSelect) => ({
-      id: asVendorId(v.id),
-      slug: v.slug,
-      name: v.name,
-      handle: v.handle,
-      description: v.description,
-      publicArea: v.publicArea,
-      category: v.category,
-      verified: v.verified,
-      rating: Number(v.rating),
-      reviewCount: v.reviewCount,
-      avatarUrl: v.avatarUrl,
-      coverUrl: v.coverUrl,
-      acceptsOrders: v.acceptsOrders,
-      fulfillmentModes: JSON.parse(v.fulfillmentModes),
-    }));
+    const follows = await db.select().from(vendorFollowsTable).where(eq(vendorFollowsTable.userId, user.id));
+    const vendors = await db.select().from(vendorsTable).where(eq(vendorsTable.status, "approved"));
+    return follows.flatMap((follow: typeof vendorFollowsTable.$inferSelect) => {
+      const vendor = vendors.find((item: typeof vendorsTable.$inferSelect) => item.id === follow.vendorId);
+      return vendor ? [{ id: asVendorId(vendor.id), slug: vendor.slug, name: vendor.name, handle: vendor.handle, description: vendor.description, publicArea: vendor.publicArea, category: vendor.category, verified: vendor.verified, rating: Number(vendor.rating), reviewCount: vendor.reviewCount, avatarUrl: vendor.avatarUrl, coverUrl: vendor.coverUrl, acceptsOrders: vendor.acceptsOrders, fulfillmentModes: JSON.parse(vendor.fulfillmentModes) }] : [];
+    });
   });
+  app.put("/v1/discovery/followed-vendors/:vendorId", async (req, reply) => {
+    const user = await currentUser(req);
+    if (!user) return reply.code(401).send({ error: { code: "unauthorized", message: "Sign in required." } });
+    const { vendorId } = req.params as { vendorId: string };
+    const db = getDb();
+    const vendor = (await db.select().from(vendorsTable).where(eq(vendorsTable.id, vendorId)))[0];
+    if (!vendor || vendor.status !== "approved") return reply.code(404).send({ error: { code: "not_found", message: "Kitchen not found." } });
+    await db.insert(vendorFollowsTable).values({ userId: user.id, vendorId }).onConflictDoNothing();
+    return { followed: true };
+  });
+  app.delete("/v1/discovery/followed-vendors/:vendorId", async (req, reply) => {
+    const user = await currentUser(req);
+    if (!user) return reply.code(401).send({ error: { code: "unauthorized", message: "Sign in required." } });
+    const { vendorId } = req.params as { vendorId: string };
+    await getDb().delete(vendorFollowsTable).where(and(eq(vendorFollowsTable.userId, user.id), eq(vendorFollowsTable.vendorId, vendorId)));
+    return { followed: false };
+  });
+
+
 
   /* -------------------------------------------------------------------------- */
   /* CATALOG                                                                    */
@@ -305,7 +292,7 @@ export function buildServer(): FastifyInstance {
 
   app.get("/v1/catalog/meals", async () => {
     const db = getDb();
-    const dishes = await db.select().from(dishesTable);
+    const dishes = await db.select().from(dishesTable).where(eq(dishesTable.archived, false));
     const vendors = await db.select().from(vendorsTable);
 
     return dishes.map((dish: typeof dishesTable.$inferSelect) => {
@@ -318,6 +305,8 @@ export function buildServer(): FastifyInstance {
           slug: dish.slug,
           description: dish.description,
           category: dish.category,
+          imageUrl: dish.imageUrl,
+          imageUrls: JSON.parse(dish.imageUrls),
           allergens: JSON.parse(dish.allergens),
           optionGroups: JSON.parse(dish.optionGroups),
         },
@@ -375,7 +364,7 @@ export function buildServer(): FastifyInstance {
   app.get("/v1/catalog/vendors/:vendorId/menu", async (req) => {
     const { vendorId } = req.params as { vendorId: string };
     const db = getDb();
-    const dishes = await db.select().from(dishesTable).where(eq(dishesTable.vendorId, vendorId));
+    const dishes = await db.select().from(dishesTable).where(and(eq(dishesTable.vendorId, vendorId), eq(dishesTable.archived, false)));
 
     return dishes.map((d: typeof dishesTable.$inferSelect) => ({
       dish: {
@@ -386,6 +375,7 @@ export function buildServer(): FastifyInstance {
         description: d.description,
         category: d.category,
         imageUrl: d.imageUrl,
+        imageUrls: JSON.parse(d.imageUrls),
         allergens: JSON.parse(d.allergens),
         optionGroups: JSON.parse(d.optionGroups),
       },
@@ -398,26 +388,7 @@ export function buildServer(): FastifyInstance {
     const db = getDb();
     const drops = await db.select().from(mealDropsTable).where(eq(mealDropsTable.vendorId, vendorId));
 
-    return drops.map((drop: typeof mealDropsTable.$inferSelect) => ({
-      id: asMealDropId(drop.id),
-      vendorId: asVendorId(drop.vendorId),
-      name: drop.title,
-      summary: drop.title,
-      scheduledDate: drop.batchDate,
-      orderCutoff: drop.cutoffTime,
-      fulfillmentWindow: drop.batchDate + ", 1:00–4:00 PM",
-      totalPortions: drop.portionsMax,
-      reservedPortions: drop.portionsReserved,
-      status: drop.status,
-      imageUrl: "/assets/hero-jollof.png",
-      items: [
-        {
-          offerId: `offer-${drop.dishId}`,
-          dishId: asDishId(drop.dishId),
-          quantityLimit: 4,
-        },
-      ],
-    }));
+    return drops.filter((drop: typeof mealDropsTable.$inferSelect) => drop.status !== "cancelled").map(publicMealDrop);
   });
 
   app.get("/v1/catalog/dishes/:dishId", async (req, reply) => {
@@ -426,7 +397,7 @@ export function buildServer(): FastifyInstance {
     const dishes = await db.select().from(dishesTable).where(eq(dishesTable.id, dishId));
     const dish = dishes[0];
 
-    if (!dish) {
+    if (!dish || dish.archived) {
       return reply.code(404).send({ error: "Dish not found" });
     }
 
@@ -441,6 +412,8 @@ export function buildServer(): FastifyInstance {
         slug: dish.slug,
         description: dish.description,
         category: dish.category,
+        imageUrl: dish.imageUrl,
+        imageUrls: JSON.parse(dish.imageUrls),
         allergens: JSON.parse(dish.allergens),
         optionGroups: JSON.parse(dish.optionGroups),
       },
@@ -469,11 +442,27 @@ export function buildServer(): FastifyInstance {
   app.get("/v1/catalog/offers/:offerId", async (req, reply) => {
     const { offerId } = req.params as { offerId: string };
     const db = getDb();
+    if (offerId.startsWith("offer-drop-")) {
+      const drops = await db.select().from(mealDropsTable);
+      const drop = drops.find((entry: typeof mealDropsTable.$inferSelect) => offerId.startsWith(`offer-drop-${entry.id}-`) && publicMealDrop(entry).items.some((item) => item.offerId === offerId));
+      if (!drop || drop.status === "cancelled") return reply.code(404).send({ error: "Offer not found" });
+      const dishId = offerId.slice(`offer-drop-${drop.id}-`.length);
+      const dish = (await db.select().from(dishesTable).where(and(eq(dishesTable.id, dishId), eq(dishesTable.vendorId, drop.vendorId))))[0];
+      if (!dish || dish.archived) return reply.code(404).send({ error: "Offer not found" });
+      const mealDrop = publicMealDrop(drop);
+      const vendor = (await db.select().from(vendorsTable).where(eq(vendorsTable.id, drop.vendorId)))[0];
+      return {
+        id: offerId, dishId: asDishId(dish.id), vendorId: asVendorId(drop.vendorId),
+        orderingMode: "meal_drop" as const, mealDropId: asMealDropId(drop.id), price: ngn(dish.priceNgn),
+        availability: mealDrop.status === "open" ? { status: "preorder" as const, cutoffAt: mealDrop.cutoffAt, fulfillmentWindow: mealDrop.fulfillmentWindow } : { status: "unavailable" as const, reason: mealDrop.status },
+        availableFulfillment: vendor ? JSON.parse(vendor.fulfillmentModes) : [],
+      };
+    }
     const dishId = offerId.startsWith("offer-") ? offerId.replace("offer-", "") : offerId;
     const dishes = await db.select().from(dishesTable).where(eq(dishesTable.id, dishId));
     const dish = dishes[0];
 
-    if (!dish) {
+    if (!dish || dish.archived) {
       return reply.code(404).send({ error: "Offer not found" });
     }
 
@@ -490,35 +479,16 @@ export function buildServer(): FastifyInstance {
     const drops = await db.select().from(mealDropsTable).where(eq(mealDropsTable.id, mealDropId));
     const drop = drops[0];
 
-    if (!drop) {
+    if (!drop || drop.status === "cancelled") {
       return reply.code(404).send({ error: "Meal Drop not found" });
     }
 
     const vendors = await db.select().from(vendorsTable).where(eq(vendorsTable.id, drop.vendorId));
     const vendor = vendors[0];
-    const dropDishes = await db.select().from(dishesTable).where(eq(dishesTable.id, drop.dishId));
+    const dropDishes = await mealDropDishes(drop);
 
     return {
-      mealDrop: {
-        id: asMealDropId(drop.id),
-        vendorId: asVendorId(drop.vendorId),
-        name: drop.title,
-        summary: drop.title,
-        scheduledDate: drop.batchDate,
-        orderCutoff: drop.cutoffTime,
-        fulfillmentWindow: drop.batchDate + ", 1:00–4:00 PM",
-        totalPortions: drop.portionsMax,
-        reservedPortions: drop.portionsReserved,
-        status: drop.status,
-        imageUrl: "/assets/hero-jollof.png",
-        items: [
-          {
-            offerId: `offer-${drop.dishId}`,
-            dishId: asDishId(drop.dishId),
-            quantityLimit: 4,
-          },
-        ],
-      },
+      mealDrop: publicMealDrop(drop),
       vendor: vendor
         ? {
             id: asVendorId(vendor.id),
@@ -544,6 +514,8 @@ export function buildServer(): FastifyInstance {
         slug: d.slug,
         description: d.description,
         category: d.category,
+        imageUrl: d.imageUrl,
+        imageUrls: JSON.parse(d.imageUrls),
         allergens: JSON.parse(d.allergens),
         optionGroups: JSON.parse(d.optionGroups),
       })),
@@ -570,18 +542,30 @@ export function buildServer(): FastifyInstance {
   app.get("/v1/delivery/eligibility", async (req) => {
     const { vendorId, areaId } = req.query as { vendorId: string; areaId: string };
     const db = getDb();
+    const vendor = (await db.select().from(vendorsTable).where(eq(vendorsTable.id, vendorId)))[0];
+    if (!vendor || vendor.status !== "approved") {
+      return { status: "outside_area", vendorId, areaId, reason: "This kitchen is unavailable." };
+    }
+    if (!immediateOrdersOpen(vendor)) {
+      return { status: "delivery_paused", vendorId, areaId, reason: "Immediate ordering is currently closed for this kitchen." };
+    }
+    let modes: unknown;
+    try { modes = JSON.parse(vendor.fulfillmentModes); } catch { modes = []; }
+    const fulfillmentModes = Array.isArray(modes) ? modes : [];
+    if (!fulfillmentModes.includes("delivery")) {
+      return fulfillmentModes.includes("pickup")
+        ? { status: "pickup_only", vendorId, areaId, pickupWindow: "Confirm pickup time with the kitchen.", reason: "This kitchen offers pickup only." }
+        : { status: "outside_area", vendorId, areaId, reason: "This kitchen is not accepting orders." };
+    }
 
-    // Check specific vendor delivery zone rule
     const zones = await db
       .select()
       .from(vendorDeliveryZonesTable)
       .where(eq(vendorDeliveryZonesTable.vendorId, vendorId));
 
-    const zone = zones.find(
-      (z: typeof vendorDeliveryZonesTable.$inferSelect) => z.areaId === areaId && z.enabled
-    );
+    const zone = zones.find((z: typeof vendorDeliveryZonesTable.$inferSelect) => z.areaId === areaId);
 
-    if (zone) {
+    if (zone?.enabled && zone.immediateEnabled) {
       return {
         status: "eligible",
         vendorId,
@@ -591,32 +575,11 @@ export function buildServer(): FastifyInstance {
       };
     }
 
-    if (vendorId === "vendor-butter-crumb") {
-      return {
-        status: "pickup_only",
-        vendorId,
-        areaId,
-        pickupWindow: "Saturday, 9:00 AM–12:00 PM",
-        reason: "This bakery drop is pickup only.",
-      };
-    }
-
-    if (areaId === "area-ikeja" || zones.length === 0) {
-      return {
-        status: "outside_area",
-        vendorId,
-        areaId,
-        reason: "This kitchen does not deliver to this area yet.",
-      };
-    }
-
-    // Default eligible fallback
     return {
-      status: "eligible",
+      status: zone ? "delivery_paused" : "outside_area",
       vendorId,
       areaId,
-      deliveryFee: { amount: 1200, currency: "NGN" },
-      estimate: "35–50 min",
+      reason: zone ? "Delivery is paused for this area." : "This kitchen does not deliver to this area yet.",
     };
   });
 
@@ -628,27 +591,14 @@ export function buildServer(): FastifyInstance {
     return {
       vendorId: asVendorId("vendor-amaka"),
       orderingMode: "immediate",
-      items: [
-        {
-          id: "cart-item-jollof",
-          dishId: asDishId("dish-jollof-party"),
-          offerId: "offer-dish-jollof-party",
-          name: "Smoky Party Jollof Rice & Peppered Chicken",
-          imageUrl: "/assets/hero-jollof.png",
-          unitPrice: ngn(4200),
-          quantity: 2,
-          selectedOptions: [
-            { name: "Protein", value: "Peppered Chicken", priceDelta: ngn(0) },
-          ],
-          instructions: "Pack plantain in separate container.",
-        },
-      ],
+      items: [],
     };
   });
 
-  app.get("/v1/orders", async () => {
+  app.get("/v1/orders", async (req) => {
     const db = getDb();
-    const orders = await db.select().from(ordersTable).orderBy(desc(ordersTable.createdAt));
+    const user = await currentUser(req);
+    const orders = await db.select().from(ordersTable).where(eq(ordersTable.customerId, user!.id)).orderBy(desc(ordersTable.createdAt));
     return orders.map((o: typeof ordersTable.$inferSelect) => ({
       id: asOrderId(o.id),
       reference: o.reference,
@@ -661,7 +611,7 @@ export function buildServer(): FastifyInstance {
       fulfillmentMode: o.fulfillmentMode as "delivery" | "pickup",
       orderingMode: "immediate" as const,
       fulfillmentStatus: o.fulfillmentStatus as any,
-      orderStatus: "confirmed" as const,
+      orderStatus: o.paymentStatus === "pending" ? "pending_vendor" as const : "confirmed" as const,
       paymentStatus: o.paymentStatus as any,
       fulfillmentWindow: "35–50 min",
       deliveryAddress: o.deliveryAddress,
@@ -670,7 +620,7 @@ export function buildServer(): FastifyInstance {
       items: JSON.parse(o.items),
       createdAt: o.createdAt.toISOString(),
       events: [
-        { label: "Order received", occurredAt: "10:15 AM", detail: "Kitchen confirmed ticket." },
+        { label: "Order created", occurredAt: o.createdAt.toISOString(), detail: o.paymentStatus === "paid" ? "Payment received." : "Awaiting payment." },
       ],
     }));
   });
@@ -684,6 +634,8 @@ export function buildServer(): FastifyInstance {
     if (!order) {
       return reply.code(404).send({ error: "Order not found" });
     }
+    const user = await currentUser(req);
+    if (order.customerId !== user!.id) return reply.code(404).send({ error: "Order not found" });
 
     return {
       id: asOrderId(order.id),
@@ -697,7 +649,7 @@ export function buildServer(): FastifyInstance {
       fulfillmentMode: order.fulfillmentMode as "delivery" | "pickup",
       orderingMode: "immediate" as const,
       fulfillmentStatus: order.fulfillmentStatus as any,
-      orderStatus: "confirmed" as const,
+      orderStatus: order.paymentStatus === "pending" ? "pending_vendor" as const : "confirmed" as const,
       paymentStatus: order.paymentStatus as any,
       fulfillmentWindow: "35–50 min",
       deliveryAddress: order.deliveryAddress,
@@ -706,378 +658,64 @@ export function buildServer(): FastifyInstance {
       items: JSON.parse(order.items),
       createdAt: order.createdAt.toISOString(),
       events: [
-        { label: "Order confirmed", occurredAt: "10:15 AM", detail: "Kitchen confirmed ticket." },
+        { label: "Order created", occurredAt: order.createdAt.toISOString(), detail: order.paymentStatus === "paid" ? "Payment received." : "Awaiting payment." },
       ],
     };
   });
 
   app.post("/v1/orders/checkout", async (req, reply) => {
-    const body = req.body as any;
-    const db = getDb();
-
-    if (platformKillswitch.killswitchActive) {
-      return reply.code(503).send({
-        error: "Emergency platform freeze active",
-        reason: platformKillswitch.reason,
-      });
-    }
-
-    const orderId = `order-mh-${Math.floor(10000 + Math.random() * 90000)}`;
-    const reference = `MH-${Math.floor(20000 + Math.random() * 80000)}`;
-    const paystackRef = `pstk_${Math.random().toString(36).substring(2, 12)}`;
-    const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
-    const hasLivePaystackKey = Boolean(
-      paystackSecret &&
-      (paystackSecret.startsWith("sk_test_") || paystackSecret.startsWith("sk_live_")) &&
-      !paystackSecret.includes("placeholder")
-    );
-
-    const initialPaymentStatus = body.paymentStatus ?? (hasLivePaystackKey ? "pending" : "paid");
-
-    const newOrder = {
-      id: orderId,
-      reference,
-      customerId: body.customerId ?? "customer-teni",
-      vendorId: body.vendorId,
-      vendorName: body.vendorName ?? "Independent Kitchen",
-      totalNgn: Number(body.totalNgn ?? 9500),
-      subtotalNgn: Number(body.subtotalNgn ?? 8400),
-      deliveryFeeNgn: Number(body.deliveryFeeNgn ?? 800),
-      packagingFeeNgn: Number(body.packagingFeeNgn ?? 300),
-      fulfillmentMode: body.fulfillmentMode ?? "delivery",
-      fulfillmentStatus: "received",
-      paymentStatus: initialPaymentStatus,
-      deliveryAddress: body.deliveryAddress ?? "12 Community Road, Ikotun, Lagos",
-      customerName: body.customerName ?? "Teni Adebayo",
-      customerPhone: body.customerPhone ?? "+234 803 123 4567",
-      paystackReference: paystackRef,
-      items: JSON.stringify(body.items ?? []),
-    };
-
-    await db.insert(ordersTable).values(newOrder);
-
-    let authorizationUrl = `https://checkout.paystack.com/${paystackRef}`;
-    const callbackUrl = body.callbackUrl || `http://localhost:3000/checkout/payment-result?orderId=${orderId}&reference=${paystackRef}`;
-
-    // If a live/test Paystack secret key is provided, initialize a real Paystack transaction
-    if (hasLivePaystackKey && paystackSecret) {
-      try {
-        const paystackRes = await fetch("https://api.paystack.co/transaction/initialize", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${paystackSecret}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            email: body.customerEmail || "customer@mealhrs.com",
-            amount: Math.round(Number(newOrder.totalNgn) * 100), // in kobo
-            reference: paystackRef,
-            callback_url: callbackUrl,
-            metadata: {
-              orderId,
-              orderReference: reference,
-              vendorId: newOrder.vendorId,
-              vendorName: newOrder.vendorName,
-              customerName: newOrder.customerName,
-            },
-          }),
-        });
-
-        const paystackJson = (await paystackRes.json()) as any;
-        if (paystackJson.status && paystackJson.data?.authorization_url) {
-          authorizationUrl = paystackJson.data.authorization_url;
-        }
-      } catch (err) {
-        // Fall back gracefully if Paystack network is unreachable
-      }
-    } else if (!hasLivePaystackKey && body.callbackUrl) {
-      const sep = body.callbackUrl.includes("?") ? "&" : "?";
-      authorizationUrl = `${body.callbackUrl}${sep}orderId=${orderId}&reference=${paystackRef}`;
-    }
-
-    return reply.code(201).send({
-      success: true,
-      order: {
-        id: asOrderId(newOrder.id),
-        reference: newOrder.reference,
-        vendorId: asVendorId(newOrder.vendorId),
-        vendorName: newOrder.vendorName,
-        orderingMode: "immediate",
-        fulfillmentMode: newOrder.fulfillmentMode,
-        fulfillmentStatus: "scheduled",
-        orderStatus: "confirmed",
-        paymentStatus: newOrder.paymentStatus,
-        fulfillmentWindow: "35–50 min",
-        subtotal: ngn(newOrder.subtotalNgn),
-        deliveryFee: ngn(newOrder.deliveryFeeNgn),
-        serviceFee: ngn(newOrder.packagingFeeNgn),
-        total: ngn(newOrder.totalNgn),
-        createdAt: new Date().toISOString(),
-        items: body.items ?? [],
-        events: [{ label: "Order placed", occurredAt: "Just now", detail: "Payment received." }],
-      },
-      paystackAuthorizationUrl: authorizationUrl,
-      paystackReference: paystackRef,
-    });
+    const user = await currentUser(req);
+    if (!user) return reply.code(401).send({ error: { code: "unauthorized", message: "Sign in required." } });
+    if (platformKillswitch.killswitchActive) return reply.code(503).send({ error: { code: "checkout_unavailable", message: "Checkout is temporarily unavailable." } });
+    const result = await createPendingOrder(req.body, user);
+    if ("error" in result) return reply.code(result.status).send({ error: result.error });
+    return reply.code(result.status).send({ success: true, order: result.order });
   });
 
-  /* -------------------------------------------------------------------------- */
-  /* PAYSTACK PAYMENT INTEGRATION                                               */
-  /* -------------------------------------------------------------------------- */
-
-  app.post("/v1/payments/paystack/initialize", async (req, reply) => {
-    const { orderId, email, amountNgn, callbackUrl } = req.body as {
-      orderId: string;
-      email: string;
-      amountNgn: number;
-      callbackUrl?: string;
-    };
-
-    if (!orderId || !email || !amountNgn) {
-      return reply.code(400).send({ error: "orderId, email, and amountNgn are required" });
-    }
-
-    const reference = `pstk_${orderId}_${Date.now()}`;
-    let authorizationUrl = `https://checkout.paystack.com/${reference}`;
-    let accessCode = `pstk_acc_${reference}`;
-
-    const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
-    const hasLivePaystackKey = Boolean(
-      paystackSecret &&
-      (paystackSecret.startsWith("sk_test_") || paystackSecret.startsWith("sk_live_")) &&
-      !paystackSecret.includes("placeholder")
-    );
-
-    if (hasLivePaystackKey && paystackSecret) {
-      try {
-        const paystackRes = await fetch("https://api.paystack.co/transaction/initialize", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${paystackSecret}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            email,
-            amount: Math.round(Number(amountNgn) * 100),
-            reference,
-            callback_url: callbackUrl,
-            metadata: { orderId },
-          }),
-        });
-
-        const paystackJson = (await paystackRes.json()) as any;
-        if (paystackJson.status && paystackJson.data) {
-          authorizationUrl = paystackJson.data.authorization_url;
-          accessCode = paystackJson.data.access_code;
-        }
-      } catch (err) {
-        // Fall back gracefully
-      }
-    }
-
-    return {
-      authorizationUrl,
-      accessCode,
-      reference,
-    };
-  });
-
-  app.get("/v1/payments/paystack/verify/:reference", async (req, reply) => {
-    const { reference } = req.params as { reference: string };
-    const db = getDb();
-    const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
-    const hasLivePaystackKey = Boolean(
-      paystackSecret &&
-      (paystackSecret.startsWith("sk_test_") || paystackSecret.startsWith("sk_live_")) &&
-      !paystackSecret.includes("placeholder")
-    );
-
-    // Look up order by paystackReference, order reference, or ID
-    const byPaystackRef = await db
-      .select()
-      .from(ordersTable)
-      .where(eq(ordersTable.paystackReference, reference));
-    const byRef = byPaystackRef.length > 0 ? byPaystackRef : await db
-      .select()
-      .from(ordersTable)
-      .where(eq(ordersTable.reference, reference));
-    const order = byRef[0] ?? (await db.select().from(ordersTable).where(eq(ordersTable.id, reference)))[0];
-
-    let isSuccess = false;
-
-    if (hasLivePaystackKey && paystackSecret) {
-      try {
-        const verifyRes = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
-          headers: {
-            Authorization: `Bearer ${paystackSecret}`,
-          },
-        });
-        const verifyJson = (await verifyRes.json()) as any;
-        if (verifyJson.status && verifyJson.data?.status === "success") {
-          isSuccess = true;
-        }
-      } catch (err) {
-        // network or verification failure
-      }
-    } else {
-      // Sandbox fallback: mark verified
-      isSuccess = true;
-    }
-
-    if (order) {
-      if (isSuccess && order.paymentStatus !== "paid") {
-        await db
-          .update(ordersTable)
-          .set({ paymentStatus: "paid", fulfillmentStatus: "received" })
-          .where(eq(ordersTable.id, order.id));
-
-        await db.insert(auditLogsTable).values({
-          id: `audit-${Date.now()}`,
-          adminName: "Paystack Verification Gateway",
-          action: "paystack_payment_verified",
-          target: reference,
-          category: "finance",
-        });
-      }
-
-      return {
-        success: isSuccess,
-        status: isSuccess ? "paid" : order.paymentStatus,
-        orderId: order.id,
-        reference: order.reference,
-        paystackReference: order.paystackReference,
-        amountNgn: order.totalNgn,
-        vendorName: order.vendorName,
-        customerName: order.customerName,
-      };
-    }
-
-    return {
-      success: isSuccess,
-      status: isSuccess ? "paid" : "unknown",
-      orderId: reference,
-      reference,
-    };
-  });
-
-  app.post("/v1/payments/paystack/webhook", async (req, reply) => {
-    const signature = req.headers["x-paystack-signature"] as string | undefined;
-    const secretKey = process.env.PAYSTACK_SECRET_KEY || "mealhrs_paystack_secret_key_prod";
-
-    // 1. Verify HMAC SHA-512 signature in constant-time
-    if (!signature) {
-      return reply.code(401).send({ error: "Missing x-paystack-signature header" });
-    }
-
-    const rawBuffer = (req as any).rawBody as Buffer | undefined;
-    const rawContent = rawBuffer ? rawBuffer.toString("utf-8") : JSON.stringify(req.body);
-
-    const computedHash = crypto
-      .createHmac("sha512", secretKey)
-      .update(rawContent)
-      .digest("hex");
-
-    let signaturesMatch = false;
-    try {
-      const sigBuf = Buffer.from(signature, "hex");
-      const hashBuf = Buffer.from(computedHash, "hex");
-      signaturesMatch = sigBuf.length === hashBuf.length && crypto.timingSafeEqual(sigBuf, hashBuf);
-    } catch {
-      signaturesMatch = false;
-    }
-
-    if (!signaturesMatch) {
-      return reply.code(401).send({ error: "Invalid HMAC signature" });
-    }
-
-    const payload = req.body as any;
-    const db = getDb();
-
-    // 2. Process Paystack charge.success event with replay-attack protection
-    if (payload.event === "charge.success") {
-      const reference = payload.data?.reference;
-      if (reference) {
-        const matches = await db
-          .select()
-          .from(ordersTable)
-          .where(eq(ordersTable.paystackReference, reference));
-
-        const order = matches[0];
-        if (order && order.paymentStatus === "paid") {
-          return { received: true, alreadyProcessed: true };
-        }
-
-        // Update order status in database
-        await db
-          .update(ordersTable)
-          .set({ paymentStatus: "paid" })
-          .where(eq(ordersTable.paystackReference, reference));
-
-        // Audit log NUBAN settlement event
-        await db.insert(auditLogsTable).values({
-          id: `audit-${Date.now()}`,
-          adminName: "Paystack Settlement Gateway",
-          action: "paystack_payment_verified",
-          target: reference,
-          category: "finance",
-        });
-      }
-    }
-
-    return { received: true, event: payload.event };
-  });
-
+  const paymentUnavailable = async (_req: unknown, reply: { code: (status: number) => { send: (body: unknown) => unknown } }) =>
+    reply.code(503).send({ error: { code: "payment_unavailable", message: "Payment is currently unavailable." } });
+  app.post("/v1/payments/paystack/initialize", paymentUnavailable);
+  app.get("/v1/payments/paystack/verify/:reference", paymentUnavailable);
+  app.post("/v1/payments/paystack/webhook", paymentUnavailable);
   /* -------------------------------------------------------------------------- */
   /* ACCOUNT & PROFILES                                                         */
   /* -------------------------------------------------------------------------- */
 
-  app.get("/v1/account/profile", async () => {
-    const db = getDb();
-    const users = await db.select().from(usersTable).where(eq(usersTable.id, "customer-teni"));
-    const user = users[0];
+  app.get("/v1/account/profile", async (req) => {
+    const user = (await currentUser(req))!;
 
     return {
-      id: user?.id ?? "customer-teni",
-      name: user?.name ?? "Teni Adebayo",
-      email: user?.email ?? "teni@example.com",
-      phone: user?.phone ?? "+234 803 123 4567",
-      status: user?.status ?? "active",
-      role: "customer",
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      phone: user.phone,
+      status: user.status,
+      role: user.role,
     };
   });
 
-  app.get("/v1/account/addresses", async () => {
-    return [
-      {
-        id: "addr-1",
-        label: "Home",
-        line1: "12 Community Road",
-        area: "Ikotun",
-        state: "Lagos",
-        isDefault: true,
-      },
-      {
-        id: "addr-2",
-        label: "Office",
-        line1: "Plot 4, Admiralty Way",
-        area: "Lekki Phase 1",
-        state: "Lagos",
-        isDefault: false,
-      },
-    ];
-  });
+  app.get("/v1/account/addresses", async () => []);
 
   /* -------------------------------------------------------------------------- */
   /* VENDOR PORTAL DASHBOARD                                                    */
   /* -------------------------------------------------------------------------- */
 
-  app.get("/v1/vendor/dashboard", async () => {
+  app.get("/v1/vendor/dashboard", async (req, reply) => {
     const db = getDb();
-    const vendors = await db.select().from(vendorsTable).where(eq(vendorsTable.id, "vendor-amaka"));
-    const vendor = vendors[0] || (await db.select().from(vendorsTable).limit(1))[0];
+    const user = (await currentUser(req))!;
+    const vendors = await db.select().from(vendorsTable).where(eq(vendorsTable.id, user.id));
+    const vendor = vendors[0];
+    if (!vendor) return reply.code(403).send({ error: { code: "forbidden", message: "Vendor access is not linked to an approved kitchen." } });
     const dishes = await db.select().from(dishesTable).where(eq(dishesTable.vendorId, vendor.id));
     const drops = await db.select().from(mealDropsTable).where(eq(mealDropsTable.vendorId, vendor.id));
+    const vendorPosts = await db.select().from(postsTable).where(eq(postsTable.vendorId, vendor.id));
+    const dashboardEngagement = await postEngagement(vendorPosts.map((post: typeof postsTable.$inferSelect) => post.id));
     const orders = await db.select().from(ordersTable).where(eq(ordersTable.vendorId, vendor.id));
+    const paidOrders = orders.filter((order: typeof ordersTable.$inferSelect) => order.paymentStatus === "paid");
+    const paidGross = paidOrders.reduce((sum: number, order: typeof ordersTable.$inferSelect) => sum + order.totalNgn, 0);
+    const estimatedPlatformFees = paidOrders.reduce((sum: number, order: typeof ordersTable.$inferSelect) => sum + Math.round(order.totalNgn * 0.05), 0);
+    const estimatedProcessingFees = paidOrders.reduce((sum: number, order: typeof ordersTable.$inferSelect) => sum + Math.round(order.totalNgn * 0.015), 0);
+    const estimatedNet = paidGross - estimatedPlatformFees - estimatedProcessingFees;
     const zones = await db.select().from(vendorDeliveryZonesTable).where(eq(vendorDeliveryZonesTable.vendorId, vendor.id));
 
     const vendorEntity = {
@@ -1097,19 +735,7 @@ export function buildServer(): FastifyInstance {
       fulfillmentModes: JSON.parse(vendor.fulfillmentModes),
     };
 
-    const menu = dishes.map((d: typeof dishesTable.$inferSelect) => ({
-      dish: {
-        id: asDishId(d.id),
-        vendorId: asVendorId(d.vendorId),
-        name: d.name,
-        slug: d.slug,
-        description: d.description,
-        category: d.category,
-        allergens: JSON.parse(d.allergens),
-        optionGroups: JSON.parse(d.optionGroups),
-      },
-      offer: toMenuOffer(d),
-    }));
+    const menu = dishes.map(vendorDishRecord);
 
     return {
       vendor: vendorEntity,
@@ -1131,17 +757,15 @@ export function buildServer(): FastifyInstance {
         ],
       },
       overview: {
-        todaySales: ngn(28650),
-        openImmediateOrders: orders.length,
+        todaySales: ngn(paidOrders.reduce((sum: number, order: typeof ordersTable.$inferSelect) => sum + order.totalNgn, 0)),
+        openImmediateOrders: paidOrders.length,
         upcomingMealDrops: drops.length,
         activePosts: 1,
-        outstandingDeliveries: 1,
+        outstandingDeliveries: paidOrders.filter((order: typeof ordersTable.$inferSelect) => order.fulfillmentMode === "delivery" && order.fulfillmentStatus !== "delivered").length,
         nextCutoffLabel: "Sunday Party Jollof · Batch prep 11:30 AM",
-        recentActivity: [
-          { id: "act-1", title: "Order MH-20481 preparing", detail: "Teni Adebayo · 1× Smoky Jollof", timeLabel: "14 min ago" },
-        ],
+        recentActivity: paidOrders.slice(0, 1).map((order: typeof ordersTable.$inferSelect) => ({ id: order.id, title: `Order ${order.reference} paid`, detail: order.vendorName, timeLabel: order.createdAt.toISOString() })),
       },
-      immediateOrders: orders.map((o: typeof ordersTable.$inferSelect) => ({
+      immediateOrders: paidOrders.map((o: typeof ordersTable.$inferSelect) => ({
         id: asOrderId(o.id),
         reference: o.reference,
         vendorId: asVendorId(o.vendorId),
@@ -1150,7 +774,7 @@ export function buildServer(): FastifyInstance {
         fulfillmentMode: o.fulfillmentMode as any,
         items: JSON.parse(o.items),
         paymentStatus: o.paymentStatus as any,
-        orderStatus: "confirmed" as const,
+        orderStatus: o.paymentStatus === "pending" ? "pending_vendor" as const : "confirmed" as const,
         fulfillmentStatus: o.fulfillmentStatus as any,
         fulfillmentWindow: "35–50 min",
         subtotal: ngn(o.subtotalNgn),
@@ -1162,82 +786,26 @@ export function buildServer(): FastifyInstance {
         operational: {
           ageLabel: "Placed 15 min ago",
           priority: "normal" as const,
-          paymentLabel: "Paid via Paystack",
+          paymentLabel: o.paymentStatus === "paid" ? "Paid" : "Payment pending",
           fulfillmentDetail: o.deliveryAddress,
           contactLabel: "Contact customer",
         },
-        events: [{ label: "Order received", occurredAt: "10:15 AM", detail: "Kitchen confirmed ticket." }],
+        events: [{ label: "Order created", occurredAt: o.createdAt.toISOString(), detail: o.paymentStatus === "paid" ? "Payment received." : "Awaiting payment." }],
       })),
       mealDropOrders: [],
       menu,
-      mealDrops: drops.map((drop: typeof mealDropsTable.$inferSelect) => ({
-        id: asMealDropId(drop.id),
-        vendorId: asVendorId(drop.vendorId),
-        name: drop.title,
-        summary: drop.title,
-        scheduledDate: drop.batchDate,
-        orderCutoff: drop.cutoffTime,
-        fulfillmentWindow: drop.batchDate + ", 1:00–4:00 PM",
-        totalPortions: drop.portionsMax,
-        reservedPortions: drop.portionsReserved,
-        status: drop.status,
-        imageUrl: "/assets/hero-jollof.png",
-        items: [{ offerId: `offer-${drop.dishId}`, dishId: asDishId(drop.dishId), quantityLimit: 4 }],
-      })),
-      posts: [
-        {
-          id: `post-${vendor.id}`,
-          vendorId: asVendorId(vendor.id),
-          title: `${vendor.name} Special Batch`,
-          videoUrl: "/assets/reels/jollof-plating.mp4",
-          caption: vendor.description,
-          likesCount: 142,
-          commentsCount: 18,
-          timestamp: "2 hours ago",
-        },
-      ],
+      mealDrops: drops.map(publicMealDrop),
+      posts: vendorPosts.filter((post: typeof postsTable.$inferSelect) => post.status === "published" || post.status === "scheduled" && !!post.scheduledAt && post.scheduledAt.getTime() <= Date.now()).map((post: typeof postsTable.$inferSelect) => socialPost(post, dashboardEngagement.get(post.id))),
       postInsights: [],
-      deliveryZones: (zones.length > 0 ? zones : [
-        { areaId: "area-ikotun", deliveryFeeNgn: 1200, estimate: "35–50 min", minimumOrderNgn: 2500, enabled: true },
-        { areaId: "area-surulere", deliveryFeeNgn: 1500, estimate: "40–55 min", minimumOrderNgn: 3000, enabled: true },
-      ]).map((z: any) => ({
-        areaId: asAreaId(z.areaId),
-        name: z.areaId === "area-ikotun" ? "Ikotun" : z.areaId === "area-surulere" ? "Surulere" : z.areaId,
-        enabled: z.enabled,
-        deliveryFee: ngn(z.deliveryFeeNgn),
-        estimate: z.estimate,
-        minimumOrder: ngn(z.minimumOrderNgn),
-        immediateEnabled: true,
-        scheduledEnabled: true,
-      })),
-      pickupSettings: {
-        mode: "both" as const,
-        addressNote: "Shared privately only after an eligible pickup order is confirmed.",
-        windowNote: "Daily 11:00 AM–7:30 PM",
-        pickupAddress: "14 Adeola Odeku St, Victoria Island, Lagos",
-        landmark: "Beside Silverbird Galleria",
-      },
-      operatingSchedule: {
-        weeklyHours: [
-          { day: "Monday", open: true, openTime: "10:00", closeTime: "20:00" },
-          { day: "Tuesday", open: true, openTime: "10:00", closeTime: "20:00" },
-          { day: "Wednesday", open: true, openTime: "10:00", closeTime: "20:00" },
-          { day: "Thursday", open: true, openTime: "10:00", closeTime: "20:00" },
-          { day: "Friday", open: true, openTime: "10:00", closeTime: "21:00" },
-          { day: "Saturday", open: true, openTime: "11:00", closeTime: "21:00" },
-          { day: "Sunday", open: true, openTime: "12:00", closeTime: "18:00" },
-        ],
-        maxSimultaneousOrders: 12,
-        pauseImmediate: !vendor.acceptsOrders,
-        pausePreorders: false,
-        specialClosureNote: "",
-      },
+      deliveryZones: zones.map(zoneRecord),
+      pickupSettings: savedPickup(vendor),
+      operatingSchedule: savedSchedule(vendor),
       customers: [
         {
           id: "cust-teni",
           name: "Teni Adebayo",
           area: "Ikotun",
-          orderCount: orders.length || 1,
+          orderCount: paidOrders.length,
           lastOrderAt: "Today, 12:31 PM",
           totalSpent: ngn(42600),
           favoriteDish: "Jollof Rice & Chicken",
@@ -1251,17 +819,17 @@ export function buildServer(): FastifyInstance {
       ],
       earnings: {
         periodLabel: "This week",
-        grossSales: ngn(orders.reduce((sum: number, o: typeof ordersTable.$inferSelect) => sum + o.totalNgn, 28650)),
-        platformFees: ngn(1432),
-        processingFees: ngn(500),
+        grossSales: ngn(paidGross),
+        platformFees: ngn(estimatedPlatformFees),
+        processingFees: ngn(estimatedProcessingFees),
         adjustments: ngn(0),
         refunds: ngn(0),
-        collectedAmount: ngn(26718),
-        pendingPayoutAmount: ngn(26718),
-        previewBalance: ngn(26718),
-        note: "Settled securely through Paystack NUBAN transfers.",
+        collectedAmount: ngn(paidGross),
+        pendingPayoutAmount: ngn(estimatedNet),
+        previewBalance: ngn(estimatedNet),
+        note: "Estimate from paid order records. Payout settlement is not connected.",
       },
-      transactions: orders.map((o: typeof ordersTable.$inferSelect, idx: number) => ({
+      transactions: paidOrders.map((o: typeof ordersTable.$inferSelect, idx: number) => ({
         id: `txn-${idx + 1}`,
         reference: o.reference,
         dateLabel: o.createdAt.toLocaleTimeString(),
@@ -1269,22 +837,22 @@ export function buildServer(): FastifyInstance {
         commission: ngn(Math.round(o.totalNgn * 0.05)),
         processingFee: ngn(Math.round(o.totalNgn * 0.015)),
         net: ngn(Math.round(o.totalNgn * 0.935)),
-        status: o.paymentStatus === "paid" ? ("settled" as const) : ("pending_payout" as const),
+        status: "pending_payout" as const,
       })),
       payoutAccount: {
         bankName: vendor.bankName ?? "Guaranty Trust Bank (GTBank)",
         accountNumberMasked: vendor.accountNumber ? `•••• ${vendor.accountNumber.slice(-4)}` : "•••• 4821",
         accountName: vendor.accountName ?? `${vendor.name} Kitchen Ventures`,
-        settlementSchedule: "Next business day (T+1 via Paystack)",
-        verified: true,
+        settlementSchedule: "Payouts unavailable",
+        verified: false,
       },
       analytics: {
         periodLabel: "Last 7 days",
-        orderCount: orders.length || 1,
-        immediateOrdersCount: orders.length || 1,
+        orderCount: paidOrders.length,
+        immediateOrdersCount: paidOrders.length,
         mealDropOrdersCount: drops.length,
         repeatCustomerRate: 34,
-        averageOrderValue: ngn(orders.length ? Math.round(orders.reduce((sum: number, o: typeof ordersTable.$inferSelect) => sum + o.totalNgn, 0) / orders.length) : 4200),
+        averageOrderValue: ngn(paidOrders.length ? Math.round(paidOrders.reduce((sum: number, o: typeof ordersTable.$inferSelect) => sum + o.totalNgn, 0) / paidOrders.length) : 0),
         acceptanceRate: 98,
         completionRate: 96,
         topMeal: dishes[0]?.name ?? "Jollof Rice & Chicken",
@@ -1299,7 +867,7 @@ export function buildServer(): FastifyInstance {
           { label: "Sun", value: 78 },
         ],
         topAreas: [
-          { name: "Ikotun", orders: orders.length || 1 },
+          { name: "Ikotun", orders: paidOrders.length },
         ],
       },
       storefront: {
@@ -1309,7 +877,7 @@ export function buildServer(): FastifyInstance {
         category: vendor.category,
         description: vendor.description,
         publicArea: vendor.publicArea,
-        orderingHoursLabel: "Mon–Sat 10:00 AM–8:00 PM · Sun 12:00–6:00 PM",
+        orderingHoursLabel: savedSchedule(vendor).weeklyHours.filter((hour) => hour.open).map((hour) => `${hour.day.slice(0, 3)} ${hour.openTime}–${hour.closeTime}`).join(" · ") || "Immediate ordering closed",
         instagramHandle: "@amakaskitchen.ng",
         contactPhone: "+234 803 000 1190",
         accentPreset: "herb" as const,
@@ -1335,20 +903,14 @@ export function buildServer(): FastifyInstance {
         {
           id: "vn-1",
           category: "order" as const,
-          title: orders.length > 0 ? `Order ${orders[0].reference} confirmed` : "Kitchen ready for orders",
-          detail: orders.length > 0 ? `${orders[0].customerName} · ${orders[0].fulfillmentMode}` : "Your menu is live.",
+          title: paidOrders.length > 0 ? `Order ${paidOrders[0].reference} created` : "Kitchen ready for orders",
+          detail: paidOrders.length > 0 ? `${paidOrders[0].customerName} · ${paidOrders[0].fulfillmentMode}` : "Your menu is live.",
           timeLabel: "14 min ago",
           unread: true,
           href: "/vendor/orders",
         },
       ],
-      contentDrafts: [
-        {
-          id: asSocialPostId("draft-special"),
-          caption: "Fresh hot batch coming out of the kitchen.",
-          status: "draft" as const,
-        },
-      ],
+      contentDrafts: vendorPosts.filter((post: typeof postsTable.$inferSelect) => post.status === "draft" || post.status === "scheduled" && !!post.scheduledAt && post.scheduledAt.getTime() > Date.now()).map((post: typeof postsTable.$inferSelect) => ({ id: asSocialPostId(post.id), caption: post.caption, ...(post.linkedOfferId ? { linkedOfferId: post.linkedOfferId } : {}), status: post.status as "draft" | "scheduled" })),
     };
   });
 
@@ -1356,7 +918,7 @@ export function buildServer(): FastifyInstance {
   /* SUPER ADMIN GOVERNANCE & EMERGENCY CONTROLS                                */
   /* -------------------------------------------------------------------------- */
 
-  app.get("/v1/admin/dashboard", async () => {
+  app.get("/v1/admin/dashboard", async (req) => {
     const db = getDb();
     const vendors = await db.select().from(vendorsTable);
     const hubs = await db.select().from(coverageHubsTable);
@@ -1365,7 +927,7 @@ export function buildServer(): FastifyInstance {
     const logs = await db.select().from(auditLogsTable).orderBy(desc(auditLogsTable.timestamp));
 
     return {
-      access: { name: "Nneka Okafor", role: "super_admin", workspaceReady: true },
+      access: { name: (await currentUser(req))!.name, role: "super_admin", workspaceReady: true },
       overview: {
         pendingVendorReviews: vendors.filter((v: typeof vendorsTable.$inferSelect) => v.status === "pending_review").length,
         openDisputes: 1,
@@ -1425,7 +987,7 @@ export function buildServer(): FastifyInstance {
           fulfillmentMode: o.fulfillmentMode as any,
           items: JSON.parse(o.items),
           paymentStatus: o.paymentStatus as any,
-          orderStatus: "confirmed" as const,
+          orderStatus: o.paymentStatus === "pending" ? "pending_vendor" as const : "confirmed" as const,
           fulfillmentStatus: o.fulfillmentStatus as any,
           fulfillmentWindow: "35–50 min",
           subtotal: ngn(o.subtotalNgn),
@@ -1481,7 +1043,7 @@ export function buildServer(): FastifyInstance {
       settings: {
         platformFreeze: platformKillswitch.killswitchActive,
         instantSettlement: true,
-        paystackIntegrationLive: true,
+        paystackIntegrationLive: false,
       },
       finance: {
         todaySettlementNgn: 82000,
@@ -1496,19 +1058,20 @@ export function buildServer(): FastifyInstance {
   });
 
   app.post("/v1/admin/killswitch", async (req, reply) => {
-    const body = req.body as { enabled: boolean; reason?: string; adminId?: string };
+    const body = req.body as { enabled: boolean; reason?: string };
     const db = getDb();
+    const admin = (await currentUser(req))!;
 
     platformKillswitch = {
       killswitchActive: Boolean(body.enabled),
       reason: body.reason ?? "Manual administrative platform control invoked",
       updatedAt: new Date().toISOString(),
-      updatedBy: body.adminId ?? "super_admin_nneka",
+      updatedBy: admin.id,
     };
 
     await db.insert(auditLogsTable).values({
       id: `audit-killswitch-${Date.now()}`,
-      adminName: body.adminId ?? "super_admin_nneka",
+      adminName: admin.name,
       action: platformKillswitch.killswitchActive ? "emergency_platform_freeze_activated" : "emergency_platform_freeze_lifted",
       target: "platform_commerce_engine",
       category: "governance",

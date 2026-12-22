@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 540" role="img" aria-label="Dish photo pending">
+  <rect width="720" height="540" fill="#F3F4EE"/>
+  <circle cx="360" cy="270" r="125" fill="none" stroke="#CFD9CE" stroke-width="3"/>
+  <circle cx="360" cy="270" r="91" fill="none" stroke="#CFD9CE" stroke-width="2"/>
+  <path d="M184 174v192M536 174v192" fill="none" stroke="#C2D0C3" stroke-width="5" stroke-linecap="round"/>
+</svg>

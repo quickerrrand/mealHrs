@@ -18,6 +18,8 @@ import type {
   VendorId,
   VendorDashboardSnapshot,
   AdminDashboardSnapshot,
+  WeeklyMealPlan,
+  WeeklyPlanRequest,
 } from "@mealhrs/domain";
 import type { Result } from "./result";
 import type { CheckoutInput, CheckoutResponse } from "./mutations";
@@ -93,6 +95,12 @@ export interface AdminRepository {
   getDashboard(): Promise<Result<AdminDashboardSnapshot>>;
 }
 
+export interface WeeklyPlanRepository {
+  listByVendor(vendorId: VendorId): Promise<Result<readonly WeeklyMealPlan[]>>;
+  get(planId: string): Promise<Result<WeeklyMealPlan>>;
+  listMine(): Promise<Result<readonly WeeklyPlanRequest[]>>;
+}
+
 export interface AppRepositories {
   discovery: DiscoveryRepository;
   catalog: CatalogRepository;
@@ -101,4 +109,5 @@ export interface AppRepositories {
   account: AccountRepository;
   vendor: VendorRepository;
   admin: AdminRepository;
+  weeklyPlans: WeeklyPlanRepository;
 }

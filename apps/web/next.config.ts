@@ -12,6 +12,11 @@ const nextConfig: NextConfig = {
   experimental: {
     optimizePackageImports: ["lucide-react"],
   },
+  images: {
+    remotePatterns: process.env.MEDIA_ALLOWED_HOST
+      ? [{ protocol: "https", hostname: process.env.MEDIA_ALLOWED_HOST, pathname: "/**" }]
+      : [],
+  },
 };
 
 export default nextConfig;

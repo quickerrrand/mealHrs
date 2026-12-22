@@ -23,7 +23,7 @@ function PreferenceSwitch({ checked, id, label, onChange }: Readonly<{ checked: 
 
 export function SettingsScreen({ profile }: Readonly<{ profile: CustomerProfile }>) {
   const router = useRouter();
-  const { setPendingIntent, setSignedIn } = useCustomerContext();
+  const { setPendingIntent, signOut: endSession } = useCustomerContext();
   const [preferences, setPreferences] = useState<Record<PreferenceKey, boolean>>({ orders: true, drops: true, posts: false, motion: false });
   const [message, setMessage] = useState("");
 
@@ -35,10 +35,11 @@ export function SettingsScreen({ profile }: Readonly<{ profile: CustomerProfile 
     });
   };
 
-  const signOut = () => {
-    setSignedIn(false);
+  const signOut = async () => {
+    if (!await endSession()) { setMessage("Could not sign out. Please try again."); return; }
     setPendingIntent("/profile/settings");
     router.push("/auth");
+    router.refresh();
   };
 
   return (
@@ -67,13 +68,13 @@ export function SettingsScreen({ profile }: Readonly<{ profile: CustomerProfile 
         <section className={`surface-section ${styles.settingsGroup}`} aria-labelledby="account-actions-title">
           <h2 id="account-actions-title">Account actions</h2>
           <Dialog.Root>
-            <Dialog.Trigger asChild><button className={`${styles.settingRow} ${styles.danger}`} type="button"><div><strong>Sign out</strong><small>End this local preview session on this device</small></div><ChevronRight aria-hidden="true" size={17} /></button></Dialog.Trigger>
+            <Dialog.Trigger asChild><button className={`${styles.settingRow} ${styles.danger}`} type="button"><div><strong>Sign out</strong><small>End your session on this device</small></div><ChevronRight aria-hidden="true" size={17} /></button></Dialog.Trigger>
             <Dialog.Portal>
               <Dialog.Overlay className={styles.dialogOverlay} />
               <Dialog.Content className={styles.confirmDialog} role="dialog" aria-modal="true" aria-describedby="settings-signout-description">
                 <Dialog.Title>Sign out of MealHrs?</Dialog.Title>
                 <Dialog.Description id="settings-signout-description">You will return to the sign-in preview. No remote session exists yet.</Dialog.Description>
-                <div className={styles.dialogActions}><Dialog.Close asChild><Button variant="secondary">Cancel</Button></Dialog.Close><Dialog.Close asChild><Button variant="danger" onClick={signOut}>Sign out</Button></Dialog.Close></div>
+                <div className={styles.dialogActions}><Dialog.Close asChild><Button variant="secondary">Cancel</Button></Dialog.Close><Button variant="danger" onClick={signOut}>Sign out</Button></div>
               </Dialog.Content>
             </Dialog.Portal>
           </Dialog.Root>

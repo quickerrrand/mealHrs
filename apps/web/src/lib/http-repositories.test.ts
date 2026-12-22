@@ -1,7 +1,7 @@
 import { describe, expect, it, beforeAll, afterAll } from "vitest";
 import http from "node:http";
 import { createHttpRepositories } from "./http-repositories";
-import { asAreaId, asVendorId } from "@mealhrs/domain";
+import { asAreaId, asDishId, asOfferId, asVendorId } from "@mealhrs/domain";
 
 describe("createHttpRepositories: Typed HTTP Repository Adapter", () => {
   let server: http.Server;
@@ -156,13 +156,12 @@ describe("createHttpRepositories: Typed HTTP Repository Adapter", () => {
   it("commerce.checkout: sends typed checkout payload to backend", async () => {
     const repos = createHttpRepositories(serverUrl);
     const result = await repos.commerce.checkout({
+      clientRequestId: "11111111-1111-4111-8111-111111111111",
       vendorId: asVendorId("vendor-amaka"),
       fulfillmentMode: "delivery",
-      items: [],
-      customerName: "Teni Adebayo",
-      customerPhone: "+234 803 123 4567",
-      customerEmail: "customer@mealhrs.com",
-      totalNgn: 9500,
+      areaId: asAreaId("area-ikotun"),
+      deliveryAddress: "12 Community Road, Ikotun",
+      items: [{ dishId: asDishId("dish-jollof-chicken"), offerId: asOfferId("offer-dish-jollof-chicken"), quantity: 1, selectedOptions: [] }],
     });
 
     expect(result.ok).toBe(true);

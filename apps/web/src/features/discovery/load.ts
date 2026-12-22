@@ -7,7 +7,10 @@ export async function loadDiscoveryFeed(
   areaId: AreaId = asAreaId("area-ikotun"),
 ) {
   const feed = await repositories.discovery.getFeed({ mode, areaId });
-  if (!feed.ok) throw new Error(feed.error.message);
+  if (!feed.ok) {
+    if (mode === "following" && feed.error.code === "unauthorized") return [];
+    throw new Error(feed.error.message);
+  }
   return feed.data.items;
 }
 

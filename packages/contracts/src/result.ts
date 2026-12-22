@@ -1,5 +1,5 @@
 export type RepositoryError = Readonly<{
-  code: "not_found" | "invalid" | "unavailable" | "conflict" | "network" | "unknown";
+  code: "not_found" | "invalid" | "unauthorized" | "unavailable" | "conflict" | "network" | "unknown";
   message: string;
   retryable: boolean;
 }>;

@@ -2,8 +2,11 @@
 
 import type { CustomerAddress } from "@mealhrs/domain";
 import { asAddressId, asAreaId } from "@mealhrs/domain";
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { VendorOrderStage } from "@/features/vendor/operations/vendor-order-helpers";
+import { useOptionalCustomerContext } from "./customer-context";
+
+const httpMode = process.env.NEXT_PUBLIC_USE_HTTP_API === "true";
 
 export type CustomerReviewRecord = Readonly<{
   id: string;
@@ -27,6 +30,7 @@ export type CustomerActivityContextValue = Readonly<{
   // Saved items
   savedMealIds: readonly string[];
   savedPostIds: readonly string[];
+  savedPostsLoaded: boolean;
   savedVendorIds: readonly string[];
   toggleSaveMeal: (id: string) => void;
   toggleSavePost: (id: string) => void;
@@ -37,6 +41,7 @@ export type CustomerActivityContextValue = Readonly<{
 
   // Followed vendors
   followedVendorIds: readonly string[];
+  followRevision: number;
   toggleFollowVendor: (vendorId: string) => void;
   isVendorFollowed: (vendorId: string) => boolean;
 
@@ -119,6 +124,7 @@ const defaultRider: RiderDetails = {
 const emptyContext: CustomerActivityContextValue = {
   savedMealIds: [],
   savedPostIds: [],
+  savedPostsLoaded: true,
   savedVendorIds: [],
   toggleSaveMeal: () => undefined,
   toggleSavePost: () => undefined,
@@ -128,6 +134,7 @@ const emptyContext: CustomerActivityContextValue = {
   isVendorSaved: () => false,
 
   followedVendorIds: [],
+  followRevision: 0,
   toggleFollowVendor: () => undefined,
   isVendorFollowed: () => false,
 
@@ -168,10 +175,31 @@ export function CustomerActivityProvider({
   initialSavedMealIds?: readonly string[];
   initialSavedPostIds?: readonly string[];
 }>) {
+  const sessionUser = useOptionalCustomerContext()?.sessionUser;
   const [savedMealIds, setSavedMealIds] = useState<readonly string[]>(initialSavedMealIds);
-  const [savedPostIds, setSavedPostIds] = useState<readonly string[]>(initialSavedPostIds);
+  const [savedPostIds, setSavedPostIds] = useState<readonly string[]>(httpMode ? [] : initialSavedPostIds);
+  const [savedPostsLoaded, setSavedPostsLoaded] = useState(!httpMode);
+  useEffect(() => {
+    if (!httpMode || !sessionUser) return;
+    let active = true;
+    void fetch("/api/discovery/saved-posts", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) throw new Error("Could not load saved posts");
+      return response.json() as Promise<Array<{ post: { id: string } }>>;
+    }).then((posts) => { if (active) { setSavedPostIds(posts.map((item) => item.post.id)); setSavedPostsLoaded(true); } }).catch(() => undefined);
+    return () => { active = false; };
+  }, [sessionUser]);
   const [savedVendorIds, setSavedVendorIds] = useState<readonly string[]>(initialFollowedVendorIds);
-  const [followedVendorIds, setFollowedVendorIds] = useState<readonly string[]>(initialFollowedVendorIds);
+  const [followedVendorIds, setFollowedVendorIds] = useState<readonly string[]>(httpMode ? [] : initialFollowedVendorIds);
+  const [followRevision, setFollowRevision] = useState(0);
+  useEffect(() => {
+    if (!httpMode || !sessionUser) return;
+    let active = true;
+    void fetch("/api/discovery/follows", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) throw new Error("Could not load follows");
+      return response.json() as Promise<Array<{ id: string }>>;
+    }).then((vendors) => { if (active) setFollowedVendorIds(vendors.map((vendor) => vendor.id)); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [sessionUser]);
   const [addresses, setAddresses] = useState<readonly CustomerAddress[]>(initialAddresses);
   const [orderStages, setOrderStages] = useState<Record<string, VendorOrderStage>>({
     "order-mh-20481": "preparing",
@@ -197,8 +225,13 @@ export function CustomerActivityProvider({
   }, []);
 
   const toggleSavePost = useCallback((id: string) => {
+    if (httpMode && !sessionUser) return;
+    const previouslySaved = savedPostIds.includes(id);
     setSavedPostIds((curr) => (curr.includes(id) ? curr.filter((item) => item !== id) : [...curr, id]));
-  }, []);
+    if (httpMode) void fetch(`/api/discovery/saved-posts/${encodeURIComponent(id)}`, { method: previouslySaved ? "DELETE" : "PUT" })
+      .then((response) => { if (!response.ok) throw new Error("Save failed"); })
+      .catch(() => setSavedPostIds((current) => previouslySaved ? [...new Set([...current, id])] : current.filter((postId) => postId !== id)));
+  }, [savedPostIds, sessionUser]);
 
   const toggleSaveVendor = useCallback((id: string) => {
     setSavedVendorIds((curr) => (curr.includes(id) ? curr.filter((item) => item !== id) : [...curr, id]));
@@ -209,10 +242,15 @@ export function CustomerActivityProvider({
   const isVendorSaved = useCallback((id: string) => savedVendorIds.includes(id), [savedVendorIds]);
 
   const toggleFollowVendor = useCallback((vendorId: string) => {
+    if (httpMode && !sessionUser) return;
+    const previouslyFollowed = followedVendorIds.includes(vendorId);
     setFollowedVendorIds((curr) =>
       curr.includes(vendorId) ? curr.filter((id) => id !== vendorId) : [...curr, vendorId],
     );
-  }, []);
+    if (httpMode) void fetch(`/api/discovery/follows/${encodeURIComponent(vendorId)}`, { method: previouslyFollowed ? "DELETE" : "PUT" })
+      .then((response) => { if (!response.ok) throw new Error("Follow failed"); setFollowRevision((current) => current + 1); })
+      .catch(() => setFollowedVendorIds((current) => previouslyFollowed ? [...new Set([...current, vendorId])] : current.filter((id) => id !== vendorId)));
+  }, [followedVendorIds, sessionUser]);
 
   const isVendorFollowed = useCallback(
     (vendorId: string) => followedVendorIds.includes(vendorId),
@@ -284,6 +322,7 @@ export function CustomerActivityProvider({
     () => ({
       savedMealIds,
       savedPostIds,
+      savedPostsLoaded,
       savedVendorIds,
       toggleSaveMeal,
       toggleSavePost,
@@ -293,6 +332,7 @@ export function CustomerActivityProvider({
       isVendorSaved,
 
       followedVendorIds,
+      followRevision,
       toggleFollowVendor,
       isVendorFollowed,
 
@@ -320,6 +360,7 @@ export function CustomerActivityProvider({
     [
       savedMealIds,
       savedPostIds,
+      savedPostsLoaded,
       savedVendorIds,
       toggleSaveMeal,
       toggleSavePost,
@@ -329,6 +370,7 @@ export function CustomerActivityProvider({
       isVendorSaved,
 
       followedVendorIds,
+      followRevision,
       toggleFollowVendor,
       isVendorFollowed,
 

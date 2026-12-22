@@ -1,19 +1,29 @@
 # MealHrs
 
-MealHrs is a responsive food discovery and ordering frontend for independent kitchens. Customers discover food through Reels, browse dishes and Meal Drops, and complete a simulated checkout. Vendors and Super Admins have separate operational dashboards.
+MealHrs is a food discovery and ordering application for customers, kitchens, and platform operators. It has a Next.js web app and a Fastify API. The approved visual reference is in [`mockup/`](mockup/README.md).
 
-This repository is **frontend-only**. Its repositories, payment result, dashboard actions, access screens, and metrics are mock-backed or local-preview behaviour unless documentation says otherwise.
+The API provides customer accounts, database-backed sessions, protected routes, server-priced pending orders, authenticated vendor immediate-menu editing, saved pre-order batches, and published photo posts. Many vendor and admin actions still use preview data. Payment and customer pre-order reservations are disabled, so unpaid orders do not enter the vendor fulfillment queue. This is not yet a complete production release.
 
 ## Run locally
 
 Requirements: Node.js compatible with Next.js 16 and `pnpm 12.3.4`.
 
-```bash
+```powershell
 pnpm install
-pnpm dev
+Copy-Item apps/api/.env.example apps/api/.env
+Copy-Item apps/web/.env.example apps/web/.env.local
+pnpm --filter @mealhrs/api dev
 ```
 
-Open the local URL printed by Next.js. Useful routes include `/discover`, `/vendor`, and `/admin`.
+In a second terminal:
+
+```powershell
+pnpm --filter @mealhrs/web dev
+```
+
+For embedded local database development, leave `DATABASE_URL` unset in `apps/api/.env`. Set `CORS_ORIGIN` to the web origin printed by Next.js. The web app reads `API_URL` and `NEXT_PUBLIC_USE_HTTP_API` from `apps/web/.env.local`. `DATABASE_URL` is mandatory in production. Demo seeding deletes existing database records; run it only against a disposable local database with `SEED_DEMO_DATA=1`.
+
+Open the local URL printed by Next.js. Customer registration is available at `/auth`. Vendor and admin accounts must be provisioned by an operator with `pnpm --filter @mealhrs/api provision:user`; the command requires explicit database and account environment variables documented in `apps/api/src/db/provision-user.ts`.
 
 ```bash
 pnpm typecheck
@@ -35,4 +45,4 @@ The Playwright runtime configuration uses port `3100`; see `apps/web/playwright.
 - [Implementation status and limitations](docs/implementation-status.md)
 - [Development roadmap](docs/roadmap.md)
 
-The approved static design reference remains in [`mockup/`](mockup/README.md). It is protected: implementation should follow it, not replace it.
+See [implementation status](docs/implementation-status.md) for the live and preview boundaries. Some other design and architecture documents still describe the earlier frontend preview; check the current API routes and tests for exact behavior.

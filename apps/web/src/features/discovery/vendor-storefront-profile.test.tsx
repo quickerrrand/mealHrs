@@ -112,7 +112,7 @@ describe("VendorStorefrontProfile", () => {
 
     // Fulfillment mode remains visible in the social profile header.
     expect(screen.getByText(/Delivery and pickup/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Posts" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Posts" })).toHaveAttribute("aria-selected", "true");
     expect(screen.queryByText("100% Homemade")).not.toBeInTheDocument();
 
     // WhatsApp contact button
@@ -121,11 +121,11 @@ describe("VendorStorefrontProfile", () => {
       "https://wa.me/2348030001190",
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "About" }));
+    fireEvent.click(screen.getByRole("tab", { name: "About" }));
 
     // Pickup details belong only to the About tab.
     expect(screen.getByText("14 Adeola Odeku St, Victoria Island, Lagos")).toBeInTheDocument();
     expect(screen.getByText("Daily 11:00 AM–7:30 PM")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "About" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "About" })).toHaveAttribute("aria-selected", "true");
   });
 });

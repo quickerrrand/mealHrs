@@ -23,5 +23,5 @@ export default async function CheckoutPage() {
     if (!result.ok) notFound();
     return { vendorId: vendor.id, areaId: area.id, eligibility: result.data };
   })));
-  return <CheckoutView activeAreaId={activeAreaId} addresses={addressesResult.data} areas={areasResult.data} eligibilities={eligibilities} seed={cart} vendors={vendors} />;
+  return <CheckoutView activeAreaId={activeAreaId} addresses={addressesResult.data} areas={areasResult.data} eligibilities={eligibilities} liveApi={process.env.USE_HTTP_API === "true" || process.env.NEXT_PUBLIC_USE_HTTP_API === "true"} seed={cart} vendors={vendors} />;
 }

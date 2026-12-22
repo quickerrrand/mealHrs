@@ -8,21 +8,27 @@ import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/ui/logo";
-import { useCustomerContext } from "@/lib/customer-context";
+import { useCustomerContext, type SessionUser } from "@/lib/customer-context";
 import styles from "@/features/account/account.module.css";
 
-const schema = z.object({ email: emailSchema });
+const schema = z.object({ name: z.string(), email: emailSchema, password: z.string().min(12, "Use at least 12 characters.") });
 type FormValues = z.infer<typeof schema>;
+
+function isSessionUser(value: unknown): value is SessionUser {
+  if (!value || typeof value !== "object") return false;
+  const user = value as Record<string, unknown>;
+  return typeof user.id === "string" && typeof user.name === "string" && typeof user.email === "string" &&
+    (user.role === "customer" || user.role === "vendor" || user.role === "admin");
+}
 
 export function AuthScreen() {
   const router = useRouter();
-  const { pendingIntent, setPendingIntent, setSignedIn } = useCustomerContext();
+  const { pendingIntent, setPendingIntent, setSessionUser } = useCustomerContext();
   const [mode, setMode] = useState<"signin" | "create">("signin");
   const [message, setMessage] = useState("");
   const [submitError, setSubmitError] = useState("");
-  const { formState: { errors, isSubmitting, isValid }, handleSubmit, register, reset } = useForm<FormValues>({
-    defaultValues: { email: "" },
-    mode: "onChange",
+  const { formState: { errors, isSubmitting }, handleSubmit, register, reset } = useForm<FormValues>({
+    defaultValues: { name: "", email: "", password: "" },
     resolver: zodResolver(schema),
   });
 
@@ -30,29 +36,36 @@ export function AuthScreen() {
     setMode(next);
     setMessage("");
     setSubmitError("");
-    reset({ email: "" });
+    reset({ name: "", email: "", password: "" });
   };
 
-  const onSubmit = handleSubmit(async ({ email }) => {
+  const onSubmit = handleSubmit(async ({ name, email, password }) => {
     setSubmitError("");
-    setMessage("Checking your details…");
-    await new Promise((resolve) => window.setTimeout(resolve, 450));
-    if (email.toLowerCase().startsWith("error")) {
-      setMessage("");
-      setSubmitError("We couldn’t complete this preview. Check the address or try again.");
-      return;
+    setMessage("");
+    if (mode === "create" && !name.trim()) { setSubmitError("Enter your name."); return; }
+    try {
+      const response = await fetch(`/api/auth/${mode === "signin" ? "login" : "register"}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(mode === "signin" ? { email, password } : { name: name.trim(), email, password }),
+      });
+      const body: unknown = await response.json();
+      if (!response.ok) {
+        const error = body && typeof body === "object" && "message" in body ? body.message : null;
+        setSubmitError(typeof error === "string" ? error : "Could not complete your request. Please try again.");
+        return;
+      }
+      const user = body && typeof body === "object" && "user" in body ? body.user : null;
+      if (!isSessionUser(user)) throw new Error("Invalid session response");
+      setSessionUser(user);
+      const destination = pendingIntent?.startsWith("/") && !pendingIntent.startsWith("//") ? pendingIntent : user.role === "vendor" ? "/vendor" : "/profile";
+      setPendingIntent(null);
+      router.push(destination);
+      router.refresh();
+    } catch {
+      setSubmitError("Authentication is temporarily unavailable. Please try again.");
     }
-    setSignedIn(true);
-    const destination = pendingIntent ?? "/profile";
-    setPendingIntent(null);
-    setMessage(mode === "signin" ? "Signed in for this preview." : "Account created for this preview.");
-    router.push(destination);
   });
-
-  const previewAlternative = (label: string) => {
-    setSubmitError("");
-    setMessage(`${label} is represented as a frontend preview. No account was created.`);
-  };
 
   return (
     <div className={styles.accountHero}>
@@ -72,10 +85,13 @@ export function AuthScreen() {
           </div>
           <h1>{mode === "signin" ? "Welcome back" : "Create your account"}</h1>
           <p className={styles.intro}>{mode === "signin" ? "Sign in to order, follow kitchens and keep your saved meals together." : "Save meals, follow kitchens and keep every order in one place."}</p>
-          <button className={styles.socialButton} type="button" onClick={() => previewAlternative("Google sign-in")}>Continue with Google</button>
-          <div className={styles.or}>or continue with email</div>
           <form className={styles.formStack} onSubmit={onSubmit} noValidate>
-            {submitError ? <div className={styles.warning} role="alert" tabIndex={-1}>{submitError}</div> : null}
+            {submitError ? <div className={styles.warning} role="alert">{submitError}</div> : null}
+            {mode === "create" ? <label className={styles.field}>
+              <span>Name</span>
+              <input className={styles.input} type="text" autoComplete="name" aria-invalid={!!errors.name} {...register("name", { required: true })} />
+              {errors.name ? <small className={styles.error}>Enter your name.</small> : null}
+            </label> : null}
             <label className={styles.field}>
               <span>Email address</span>
               <input
@@ -83,20 +99,22 @@ export function AuthScreen() {
                 type="email"
                 autoComplete="email"
                 placeholder="teni@example.com"
-                aria-invalid={errors.email ? "true" : "false"}
-                aria-describedby={errors.email ? "email-error" : "email-hint"}
+                aria-invalid={!!errors.email}
                 {...register("email")}
               />
-              {errors.email ? <small className={styles.error} id="email-error">{errors.email.message}</small> : <small className={styles.hint} id="email-hint">Enter a valid email to continue.</small>}
+              {errors.email ? <small className={styles.error}>{errors.email.message}</small> : null}
             </label>
-            <Button block type="submit" disabled={!isValid || isSubmitting} aria-disabled={!isValid || isSubmitting}>
-              {isSubmitting ? "Please wait…" : "Continue"}
+            <label className={styles.field}>
+              <span>Password</span>
+              <input className={styles.input} type="password" autoComplete={mode === "signin" ? "current-password" : "new-password"} aria-invalid={!!errors.password} {...register("password")} />
+              {errors.password ? <small className={styles.error}>{errors.password.message}</small> : null}
+            </label>
+            <Button block type="submit" disabled={isSubmitting}>
+              {isSubmitting ? "Please wait…" : mode === "signin" ? "Sign in" : "Create account"}
             </Button>
           </form>
-          <Button block variant="ghost" type="button" onClick={() => previewAlternative("Verified phone sign-in")}>Use verified phone number</Button>
           <div className={styles.live} role="status" aria-live="polite">{message}</div>
           <p className={styles.legal}>By continuing, you agree to MealHrs’ customer terms and privacy notice.</p>
-          <p className={styles.simulation}>Frontend preview only. No authentication request is sent.</p>
         </div>
       </section>
     </div>

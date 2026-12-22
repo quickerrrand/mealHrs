@@ -9,3 +9,4 @@ export * from "./money";
 export * from "./social";
 export * from "./vendor";
 export * from "./vendor-dashboard";
+export * from "./weekly-plan";

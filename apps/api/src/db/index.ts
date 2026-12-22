@@ -15,7 +15,11 @@ export function getDb() {
 
   const dbUrl = process.env.DATABASE_URL;
 
-  if (dbUrl && !dbUrl.includes("localhost:5432/postgres")) {
+  if (process.env.NODE_ENV === "production" && !dbUrl) {
+    throw new Error("DATABASE_URL is required in production");
+  }
+
+  if (dbUrl) {
     const pool = new Pool({ connectionString: dbUrl });
     cachedDb = drizzlePg(pool, { schema });
     return cachedDb;

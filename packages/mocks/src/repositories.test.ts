@@ -96,6 +96,33 @@ describe("catalog mock integrity", () => {
 });
 
 describe("discovery, commerce, and account mock adapters", () => {
+  it("prices a pending checkout preview from catalog fixtures without recording payment", async () => {
+    const before = await mockRepositories.commerce.getOrders();
+    const result = await mockRepositories.commerce.checkout({
+      clientRequestId: "11111111-1111-4111-8111-111111111111",
+      vendorId: asVendorId("vendor-amaka"),
+      fulfillmentMode: "delivery",
+      areaId: asAreaId("area-ikotun"),
+      deliveryAddress: "12 Community Road, Ikotun",
+      items: [{
+        dishId: asDishId("dish-jollof-chicken"),
+        offerId: asOfferId("offer-jollof-now"),
+        quantity: 2,
+        selectedOptions: [{ name: "Choose your protein", value: "Smoked turkey" }],
+      }],
+    });
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.data.order.paymentStatus).toBe("pending");
+      expect(result.data.order.orderStatus).toBe("pending_vendor");
+      expect(result.data.order.subtotal.amount).toBe(8000);
+      expect(result.data.order.total.amount).toBe(9450);
+      expect(result.data.order.events[0]?.detail).toContain("not saved or paid");
+    }
+    expect(await mockRepositories.commerce.getOrders()).toEqual(before);
+  });
+
   it("discovery: getFeed, search, getSavedPosts, getFollowedVendors", async () => {
     const feed = await mockRepositories.discovery.getFeed({
       mode: "near_me",

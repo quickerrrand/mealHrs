@@ -5,7 +5,7 @@ import { MapPin, Store } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { useCartStore } from "@/features/cart/cart-store";
@@ -24,6 +24,7 @@ export function CheckoutView({
   addresses,
   areas,
   eligibilities,
+  liveApi = process.env.NEXT_PUBLIC_USE_HTTP_API === "true",
   seed,
   vendors,
 }: {
@@ -31,11 +32,12 @@ export function CheckoutView({
   addresses: readonly CustomerAddress[];
   areas: readonly AreaOption[];
   eligibilities: readonly EligibilityOption[];
+  liveApi?: boolean;
   seed: Cart;
   vendors: readonly Vendor[];
 }) {
   const router = useRouter();
-  const { cart, hydrateSeed, setPaymentPreview } = useCartStore();
+  const { cart, hydrateSeed, setPaymentPreview, clear } = useCartStore();
   const { items: previewItems, mealDrops, schedule } = useMenuPreview();
   const deliveryPreview = useDeliveryPreview();
   const { addresses: activityAddresses } = useCustomerActivity();
@@ -55,6 +57,7 @@ export function CheckoutView({
   const [rechecked, setRechecked] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const pendingRequest = useRef<{ fingerprint: string; id: string } | null>(null);
 
   const deliveryRules = deliveryPreview.resolve(vendor.id, areaId, currentCart.orderingMode);
   const eligibility =
@@ -85,6 +88,7 @@ export function CheckoutView({
       : null;
   const now = new Date().toISOString();
   const previewIssue = (offerId: string) => {
+    if (liveApi) return null;
     const preview = previewItems.find((item) => item.offer.id === offerId);
     if (!preview || preview.archived || preview.offer.availability?.status === "unavailable" || preview.remainingToday < 1)
       return "This meal is no longer available.";
@@ -105,10 +109,12 @@ export function CheckoutView({
       ? emergencyNotice ||
         "Immediate ordering is temporarily paused due to adverse conditions. Scheduled pre-orders remain active."
       : null;
+  const livePreorderUnavailable = liveApi && currentCart.orderingMode === "meal_drop";
 
   const hasAddress = Boolean(streetAddress.trim() || address?.line1);
   const canSubmit =
     !isSubmitting &&
+    !livePreorderUnavailable &&
     currentCart.items.length > 0 &&
     menuIssues.length === 0 &&
     !minimumOrderIssue &&
@@ -135,22 +141,21 @@ export function CheckoutView({
       ? `${streetAddress.trim() || address?.line1 || "Customer Address"}, ${areas.find((a) => a.id === areaId)?.name || "Lagos"}`
       : undefined;
 
-    setPaymentPreview({
-      cart: currentCart,
-      deliveryFee: fee,
-      fulfillment,
-      serviceFee: SERVICE_FEE_NGN,
-      subtotal,
-      total,
-      vendorName: vendor.name,
-      pickupDetails,
-      paymentMethod: "card",
-      cutlery: needCutlery,
-      tip,
-    });
-
-    const isLive = process.env.NEXT_PUBLIC_USE_HTTP_API === "true";
+    const isLive = liveApi;
     if (!isLive) {
+      setPaymentPreview({
+        cart: currentCart,
+        deliveryFee: fee,
+        fulfillment,
+        serviceFee: SERVICE_FEE_NGN,
+        subtotal,
+        total,
+        vendorName: vendor.name,
+        pickupDetails,
+        paymentMethod: "card",
+        cutlery: needCutlery,
+        tip,
+      });
       router.push("/checkout/payment-result");
       return;
     }
@@ -158,63 +163,55 @@ export function CheckoutView({
     setIsSubmitting(true);
     setSubmitError(null);
 
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:4000";
-    const callbackUrl =
-      typeof window !== "undefined"
-        ? `${window.location.origin}/checkout/payment-result`
-        : "http://localhost:3000/checkout/payment-result";
-
     try {
-      const res = await fetch(`${apiUrl}/v1/orders/checkout`, {
+      const requestBody = {
+        vendorId: vendor.id,
+        fulfillmentMode: fulfillment,
+        areaId,
+        deliveryAddress: deliveryAddressStr,
+        items: currentCart.items.map((item) => ({
+          dishId: item.dishId,
+          offerId: item.offerId,
+          quantity: item.quantity,
+          selectedOptions: item.selectedOptions.map(({ name, value }) => ({ name, value })),
+        })),
+      };
+      const fingerprint = JSON.stringify(requestBody);
+      if (pendingRequest.current?.fingerprint !== fingerprint) {
+        pendingRequest.current = { fingerprint, id: crypto.randomUUID() };
+      }
+      const res = await fetch("/api/orders/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          vendorId: vendor.id,
-          vendorName: vendor.name,
-          fulfillmentMode: fulfillment,
-          deliveryAddress: deliveryAddressStr,
-          customerName: "Teni Adebayo",
-          customerPhone: "+234 803 123 4567",
-          customerEmail: "customer@mealhrs.com",
-          items: currentCart.items,
-          totalNgn: total,
-          subtotalNgn: subtotal,
-          deliveryFeeNgn: fee,
-          packagingFeeNgn: SERVICE_FEE_NGN,
-          callbackUrl,
-        }),
+        body: JSON.stringify({ ...requestBody, clientRequestId: pendingRequest.current.id }),
       });
 
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || err.message || `Checkout failed (${res.status})`);
+        throw new Error(typeof err.error === "string" ? err.error : err.error?.message || err.message || `Order request failed (${res.status})`);
       }
 
       const data = await res.json();
-      if (data.paystackAuthorizationUrl && data.paystackAuthorizationUrl.startsWith("http")) {
-        window.location.assign(data.paystackAuthorizationUrl);
-        return;
-      }
-
-      const redirectTarget =
-        data.paystackAuthorizationUrl ||
-        `/checkout/payment-result?orderId=${data.order?.id}&reference=${data.paystackReference || data.order?.reference}`;
-      router.push(redirectTarget);
+      if (!data.order?.id) throw new Error("Order was not returned. Please check your orders before trying again.");
+      clear();
+      router.push(`/orders/${encodeURIComponent(data.order.id)}`);
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : "Unable to process order");
       setIsSubmitting(false);
     }
   };
 
-  const isLiveApi = process.env.NEXT_PUBLIC_USE_HTTP_API === "true";
+  const isLiveApi = liveApi;
   const submitButtonLabel = isSubmitting
-    ? "Connecting to Paystack…"
+    ? "Placing order request…"
+    : livePreorderUnavailable
+      ? "Pre-order checkout unavailable"
     : menuIssues.length
       ? "Review unavailable meals"
       : minimumOrderIssue
         ? "Add more to order"
         : isLiveApi
-          ? `Pay with Paystack (${formatMoney(ngn(total))})`
+          ? "Place order request"
           : "Continue to simulated payment";
 
   return (
@@ -222,11 +219,12 @@ export function CheckoutView({
       <header className="commerce-head">
         <p className="commerce-eyebrow">{vendor.name}</p>
         <h1>Checkout</h1>
-        <p>Everything is revalidated before payment.</p>
+        <p>Availability and final price are checked when you place your order.</p>
       </header>
       <form className="commerce-grid" onSubmit={submitOrder}>
         <div className="commerce-stack-lg">
           {submitError ? <Notice tone="danger">{submitError}</Notice> : null}
+          {livePreorderUnavailable ? <Notice tone="warning">Pre-order checkout is not available yet. This batch has not reserved a portion or created an order.</Notice> : null}
           {emergencyIssue ? <Notice tone="danger">{emergencyIssue}</Notice> : null}
           {menuIssues.length ? (
             <Notice tone="warning">
@@ -372,7 +370,9 @@ export function CheckoutView({
             </label>
           </section>
 
-          <section className="commerce-section commerce-stack">
+          {isLiveApi ? (
+            <Notice tone="warning">Payment is unavailable. Your order request will remain unpaid until payment is enabled.</Notice>
+          ) : <section className="commerce-section commerce-stack">
             <h2>Payment method</h2>
             <label
               className="commerce-choice"
@@ -386,9 +386,9 @@ export function CheckoutView({
                 </small>
               </span>
             </label>
-          </section>
+          </section>}
 
-          <section className="commerce-section commerce-stack">
+          {!isLiveApi && <section className="commerce-section commerce-stack">
             <h2>Order extras</h2>
             <label className="commerce-choice">
               <input type="checkbox" checked={needCutlery} onChange={(e) => setNeedCutlery(e.target.checked)} />
@@ -414,7 +414,7 @@ export function CheckoutView({
                 ))}
               </div>
             </div>
-          </section>
+          </section>}
         </div>
 
         <aside className="commerce-section commerce-summary">
@@ -422,7 +422,7 @@ export function CheckoutView({
           {rechecked ? (
             <Notice tone="warning">The order has been rechecked. Review the total.</Notice>
           ) : (
-            <Notice tone="warning">Price, eligibility and capacity are rechecked before payment.</Notice>
+            <Notice tone="warning">Price, eligibility and capacity are checked when you place your order.</Notice>
           )}
           {currentCart.items.map((item) => (
             <article className="commerce-line" key={item.id}>

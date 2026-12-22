@@ -1,26 +1,25 @@
-import type { AddressId, CartItem, Order, OrderId, VendorId } from "@mealhrs/domain";
+import type { AreaId, DishId, OfferId, Order, OrderId, VendorId } from "@mealhrs/domain";
 
-export type CheckoutInput = Readonly<{
-  vendorId: VendorId;
-  vendorName?: string;
-  fulfillmentMode: "delivery" | "pickup";
-  items: readonly CartItem[];
-  addressId?: AddressId;
-  deliveryAddress?: string;
-  customerName: string;
-  customerPhone: string;
-  customerEmail: string;
-  totalNgn: number;
-  subtotalNgn?: number;
-  deliveryFeeNgn?: number;
-  packagingFeeNgn?: number;
+export type CheckoutItemInput = Readonly<{
+  dishId: DishId;
+  offerId?: OfferId;
+  quantity: number;
+  selectedOptions: readonly Readonly<{ name: string; value: string }>[];
 }>;
 
+type CheckoutBase = Readonly<{
+  clientRequestId: string;
+  vendorId: VendorId;
+  items: readonly CheckoutItemInput[];
+}>;
+
+export type CheckoutInput =
+  | (CheckoutBase & Readonly<{ fulfillmentMode: "delivery"; areaId: AreaId; deliveryAddress: string }>)
+  | (CheckoutBase & Readonly<{ fulfillmentMode: "pickup"; areaId?: never; deliveryAddress?: never }>);
+
 export type CheckoutResponse = Readonly<{
-  success: boolean;
+  success: true;
   order: Order;
-  paystackAuthorizationUrl?: string;
-  paystackReference?: string;
 }>;
 
 export type PaystackInitializeInput = Readonly<{

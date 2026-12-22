@@ -11,6 +11,7 @@ export default async function VendorDropsPage() {
       menu={result.data.menu}
       deliveryZones={result.data.deliveryZones}
       now={new Date().toISOString()}
+      httpMode={process.env.USE_HTTP_API === "true" || process.env.NEXT_PUBLIC_USE_HTTP_API === "true"}
     />
   );
 }

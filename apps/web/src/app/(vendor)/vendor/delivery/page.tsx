@@ -13,6 +13,7 @@ export default async function DeliveryPage() {
       zones={result.data.deliveryZones}
       pickupSettings={result.data.pickupSettings}
       availableAreas={areasResult.ok ? areasResult.data : []}
+      liveApi={process.env.USE_HTTP_API === "true" || process.env.NEXT_PUBLIC_USE_HTTP_API === "true"}
     />
   );
 }

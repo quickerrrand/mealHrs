@@ -1,5 +1,5 @@
-import { fail, ok, type AppRepositories, type CheckoutInput, type CheckoutResponse } from "@mealhrs/contracts";
-import { asOrderId, ngn, type AreaId, type DishId, type MealDropId, type OfferId, type Order, type OrderId, type VendorId } from "@mealhrs/domain";
+import { fail, ok, type AppRepositories, type CheckoutInput } from "@mealhrs/contracts";
+import { asDishId, asOrderId, asVendorId, ngn, type AreaId, type DishId, type MealDropId, type OfferId, type Order, type OrderId, type VendorId, type WeeklyMealPlan } from "@mealhrs/domain";
 import { addresses, areas, cart, dishes, mealDrops, offers, orders, posts, profile, vendors } from "./data";
 import { vendorDashboard } from "./vendor-dashboard";
 import { adminDashboard } from "./admin-dashboard";
@@ -22,7 +22,20 @@ const toFeedItem = (post: (typeof posts)[number]) => {
   };
 };
 
+const sampleWeeklyPlan: WeeklyMealPlan = {
+  id: "weekly-amaka-lunch", vendorId: asVendorId("vendor-amaka"), name: "Amaka's weekly lunches", description: "Fresh lunches prepared on Monday and Wednesday.",
+  imageUrl: "/assets/hero-jollof.png", weeklyPrice: ngn(8000), status: "published", capacity: 20, enrollmentCutoffHours: 24,
+  days: [{ dayOfWeek: 1, items: [{ dishId: asDishId("dish-jollof-chicken"), portions: 1 }], fulfillmentStart: "12:00", fulfillmentEnd: "14:00" },
+    { dayOfWeek: 3, items: [{ dishId: asDishId("dish-jollof-chicken"), portions: 1 }], fulfillmentStart: "12:00", fulfillmentEnd: "14:00" }],
+  fulfillmentModes: ["delivery", "pickup"],
+};
+
 export const mockRepositories: AppRepositories = {
+  weeklyPlans: {
+    async listByVendor(vendorId) { return ok(vendorId === sampleWeeklyPlan.vendorId ? [sampleWeeklyPlan] : []); },
+    async get(planId) { return planId === sampleWeeklyPlan.id ? ok(sampleWeeklyPlan) : notFound("Weekly meal plan"); },
+    async listMine() { return ok([]); },
+  },
   discovery: {
     async getFeed({ mode, areaId, cursor }) {
       const start = cursor ? Number.parseInt(cursor, 10) : 0;
@@ -134,39 +147,79 @@ export const mockRepositories: AppRepositories = {
       return order ? ok(order) : notFound("Order");
     },
     async checkout(input: CheckoutInput) {
+      const vendor = findVendor(input.vendorId);
+      if (!vendor) return notFound("Kitchen");
+      if (input.items.length === 0) return fail({ code: "invalid", message: "Choose at least one dish.", retryable: false });
+      if (input.fulfillmentMode === "delivery" && (!input.deliveryAddress.trim() || input.areaId === "area-ikeja")) {
+        return fail({ code: "unavailable", message: "Delivery is unavailable for this address.", retryable: false });
+      }
+      const pricedItems: Order["items"][number][] = [];
+      for (const item of input.items) {
+        const dish = findDish(item.dishId);
+        const offer = item.offerId
+          ? findOffer(item.offerId)
+          : offers.find((candidate) => candidate.dishId === item.dishId && candidate.orderingMode === "immediate");
+        if (!dish || !offer || offer.dishId !== dish.id || offer.vendorId !== vendor.id ||
+          offer.orderingMode !== "immediate" || offer.availability.status !== "available_now" ||
+          !offer.availableFulfillment.includes(input.fulfillmentMode) ||
+          !Number.isInteger(item.quantity) || item.quantity < 1) {
+          return fail({ code: "unavailable", message: "A selected dish is unavailable.", retryable: false });
+        }
+        const selectedOptions: Order["items"][number]["selectedOptions"][number][] = [];
+        for (const option of item.selectedOptions) {
+          const choice = dish.optionGroups.flatMap((group) => group.choices).find((candidate) => candidate.name === option.value);
+          if (!choice || !choice.available) {
+            return fail({ code: "invalid", message: "A selected option is invalid.", retryable: false });
+          }
+          selectedOptions.push({ name: option.name, value: option.value, priceDelta: choice.priceDelta });
+        }
+        pricedItems.push({
+          id: `preview-${pricedItems.length + 1}`,
+          dishId: dish.id,
+          offerId: offer.id,
+          name: dish.name,
+          imageUrl: dish.imageUrl,
+          unitPrice: offer.price,
+          quantity: item.quantity,
+          selectedOptions,
+        });
+      }
       const orderId = asOrderId(`order-mh-${Math.floor(10000 + Math.random() * 90000)}`);
       const reference = `MH-${Math.floor(20000 + Math.random() * 80000)}`;
+      const subtotal = pricedItems.reduce((sum, item) => sum +
+        (item.unitPrice.amount + item.selectedOptions.reduce((optionSum, option) => optionSum + option.priceDelta.amount, 0)) * item.quantity, 0);
+      const deliveryFee = input.fulfillmentMode === "delivery" ? 1200 : 0;
+      const serviceFee = 250;
       const mockOrder: Order = {
         id: orderId,
         reference,
         vendorId: input.vendorId,
-        vendorName: input.vendorName ?? "Independent Kitchen",
+        vendorName: vendor.name,
         orderingMode: "immediate",
         fulfillmentMode: input.fulfillmentMode,
         fulfillmentStatus: "scheduled",
-        orderStatus: "confirmed",
-        paymentStatus: "paid",
+        orderStatus: "pending_vendor",
+        paymentStatus: "pending",
         fulfillmentWindow: "35–50 min",
-        subtotal: ngn(input.subtotalNgn ?? 8400),
-        deliveryFee: ngn(input.deliveryFeeNgn ?? 800),
-        serviceFee: ngn(input.packagingFeeNgn ?? 300),
-        total: ngn(input.totalNgn),
+        subtotal: ngn(subtotal),
+        deliveryFee: ngn(deliveryFee),
+        serviceFee: ngn(serviceFee),
+        total: ngn(subtotal + deliveryFee + serviceFee),
         createdAt: new Date().toISOString(),
-        items: input.items,
-        events: [{ label: "Order placed", occurredAt: "Just now", detail: "Payment received." }],
+        items: pricedItems,
+        events: [{ label: "Checkout preview", occurredAt: "Just now", detail: "This preview was not saved or paid." }],
       };
       return ok({
         success: true,
         order: mockOrder,
-        paystackAuthorizationUrl: `/checkout/payment-result?orderId=${orderId}&reference=${reference}`,
-        paystackReference: `pstk_${orderId}`,
       });
     },
     async verifyPayment(reference: string) {
-      const order = orders.find((candidate) => candidate.reference === reference || candidate.id === reference) ?? orders[0]!;
+      const order = orders.find((candidate) => candidate.reference === reference || candidate.id === reference);
+      if (!order) return notFound("Order");
       return ok({
         success: true,
-        status: "paid",
+        status: order.paymentStatus,
         orderId: order.id,
         reference: order.reference,
         paystackReference: `pstk_${order.id}`,

@@ -1,8 +1,9 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { asAddressId, asAreaId } from "@mealhrs/domain";
 import { describe, expect, it, vi } from "vitest";
 import { deliveredOrder, eligible, testAddress, testCart, testVendor } from "@/features/orders/test-fixtures";
 import { CheckoutView } from "./checkout-view";
+import { useCartStore } from "@/features/cart/cart-store";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
@@ -17,5 +18,27 @@ describe("CheckoutView", () => {
     expect(screen.getByRole("button", { name: "Review unavailable meals" })).toBeDisabled();
     expect(screen.getByRole("alert")).toHaveTextContent("Outside delivery area");
     expect(deliveredOrder.total.amount).toBe(9450);
+  });
+
+  it("does not submit a pre-order as an immediate order in live API mode", () => {
+    act(() => useCartStore.getState().clear());
+    try {
+      render(<CheckoutView activeAreaId={testAddress.areaId} addresses={[testAddress]} areas={[{ id: testAddress.areaId, name: "Ikotun" }]} eligibilities={[{ vendorId: testVendor.id, areaId: testAddress.areaId, eligibility: eligible }]} liveApi seed={{ ...testCart, orderingMode: "meal_drop" }} vendors={[testVendor]} />);
+      expect(screen.getByRole("button", { name: "Pre-order checkout unavailable" })).toBeDisabled();
+      expect(screen.getByText(/This batch has not reserved a portion or created an order/)).toBeInTheDocument();
+    } finally {
+      act(() => useCartStore.getState().clear());
+    }
+  });
+
+  it("defers live immediate-menu availability to the API", () => {
+    act(() => useCartStore.getState().clear());
+    try {
+      render(<CheckoutView activeAreaId={testAddress.areaId} addresses={[testAddress]} areas={[{ id: testAddress.areaId, name: "Ikotun" }]} eligibilities={[{ vendorId: testVendor.id, areaId: testAddress.areaId, eligibility: eligible }]} liveApi seed={testCart} vendors={[testVendor]} />);
+      expect(screen.getByRole("button", { name: "Place order request" })).toBeEnabled();
+      expect(screen.queryByText(/This meal is no longer available/)).not.toBeInTheDocument();
+    } finally {
+      act(() => useCartStore.getState().clear());
+    }
   });
 });

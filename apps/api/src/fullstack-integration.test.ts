@@ -2,10 +2,11 @@ import { describe, expect, it, beforeAll, afterAll } from "vitest";
 import { buildServer } from "./server";
 import { seedDatabase } from "./db/seed";
 import type { FastifyInstance } from "fastify";
-import { asAreaId, asVendorId } from "@mealhrs/domain";
+import crypto from "node:crypto";
+import { getDb, sessionsTable } from "./db";
 
 // Adapter function identical to apps/web/src/lib/http-repositories.ts
-function createHttpRepositories(baseUrl: string) {
+function createHttpRepositories(baseUrl: string, cookie?: string) {
   const normalizedBase = baseUrl.replace(/\/+$/, "");
 
   async function fetchApi<T>(path: string, init?: RequestInit) {
@@ -14,6 +15,7 @@ function createHttpRepositories(baseUrl: string) {
       ...init,
       headers: {
         "Content-Type": "application/json",
+        ...(cookie ? { Cookie: cookie } : {}),
         ...(init?.headers ?? {}),
       },
     });
@@ -65,9 +67,21 @@ function createHttpRepositories(baseUrl: string) {
 describe("Full-Stack End-to-End Live Integration Verification", () => {
   let app: FastifyInstance;
   let serverUrl: string;
+  let customerCookie: string;
+  let adminCookie: string;
+  let priorPaystackSecret: string | undefined;
 
   beforeAll(async () => {
     await seedDatabase();
+    priorPaystackSecret = process.env.PAYSTACK_SECRET_KEY;
+    delete process.env.PAYSTACK_SECRET_KEY;
+    const issue = async (userId: string) => {
+      const token = crypto.randomBytes(32).toString("hex");
+      await getDb().insert(sessionsTable).values({ tokenHash: crypto.createHash("sha256").update(token).digest("hex"), userId, expiresAt: new Date(Date.now() + 60_000) });
+      return `mealhrs_session=${token}`;
+    };
+    customerCookie = await issue("customer-teni");
+    adminCookie = await issue("admin-nneka");
     app = buildServer();
     // Listen on an ephemeral random OS port (0)
     await app.listen({ port: 0, host: "127.0.0.1" });
@@ -79,6 +93,8 @@ describe("Full-Stack End-to-End Live Integration Verification", () => {
 
   afterAll(async () => {
     await app.close();
+    if (priorPaystackSecret === undefined) delete process.env.PAYSTACK_SECRET_KEY;
+    else process.env.PAYSTACK_SECRET_KEY = priorPaystackSecret;
   });
 
   it("End-to-End: Web client queries Discovery feed via HTTP and retrieves DB-seeded kitchen reels", async () => {
@@ -88,10 +104,9 @@ describe("Full-Stack End-to-End Live Integration Verification", () => {
     expect(feed.ok).toBe(true);
     if (feed.ok) {
       expect(feed.data.items.length).toBeGreaterThanOrEqual(1);
-      const first = feed.data.items[0];
-      expect(first.vendor.name).toBe("Amaka's Kitchen");
-      expect(first.vendor.slug).toBe("amakas-kitchen");
-      expect(first.dish.name).toContain("Jollof");
+      const amaka = feed.data.items.find((item: { vendor: { slug: string } }) => item.vendor.slug === "amakas-kitchen");
+      expect(amaka?.vendor.name).toBe("Amaka's Kitchen");
+      expect(amaka?.dish.name).toContain("Jollof");
     }
   });
 
@@ -121,7 +136,7 @@ describe("Full-Stack End-to-End Live Integration Verification", () => {
   });
 
   it("End-to-End: Web client fetches Super Admin dashboard and validates nationwide hub state", async () => {
-    const repos = createHttpRepositories(serverUrl);
+    const repos = createHttpRepositories(serverUrl, adminCookie);
     const adminRes = await repos.admin.getDashboard();
 
     expect(adminRes.ok).toBe(true);
@@ -138,34 +153,32 @@ describe("Full-Stack End-to-End Live Integration Verification", () => {
     // 1. Post checkout directly to API
     const res = await fetch(`${serverUrl}/v1/orders/checkout`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", Cookie: customerCookie },
       body: JSON.stringify({
+        clientRequestId: crypto.randomUUID(),
         vendorId: "vendor-amaka",
-        vendorName: "Amaka's Kitchen",
-        totalNgn: 10400,
-        subtotalNgn: 9200,
-        deliveryFeeNgn: 900,
-        packagingFeeNgn: 300,
         fulfillmentMode: "delivery",
-        deliveryAddress: "5 Tombia Street, Old GRA",
-        items: [{ name: "Bole & Roasted Fish", quantity: 2, unitPrice: 4600 }],
+        areaId: "area-ikotun",
+        deliveryAddress: "12 Community Road, Ikotun, Lagos",
+        items: [{ dishId: "dish-jollof-chicken", quantity: 2 }],
       }),
     });
 
     expect(res.status).toBe(201);
     const data = await res.json();
     expect(data.success).toBe(true);
-    expect(data.order.reference).toMatch(/^MH-\d+/);
+    expect(data.order.reference).toMatch(/^MH-[A-F0-9]{16}$/);
 
     // 2. Query orders via repository adapter
-    const repos = createHttpRepositories(serverUrl);
+    const repos = createHttpRepositories(serverUrl, customerCookie);
     const ordersRes = await repos.commerce.getOrders();
     expect(ordersRes.ok).toBe(true);
     if (ordersRes.ok) {
       const match = ordersRes.data.find((o: any) => o.reference === data.order.reference);
       expect(match).toBeDefined();
       expect(match.vendorName).toBe("Amaka's Kitchen");
-      expect(match.total.amount).toBe(10400);
+      expect(match.total.amount).toBeGreaterThan(0);
+      expect(match.paymentStatus).toBe("pending");
     }
   });
 });

@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { Providers } from "@/lib/providers";
 import { repositories } from "@/lib/repositories";
 import { getActiveAreaId } from "@/lib/active-area";
+import { getServerSessionUser } from "@/lib/server-session";
 
 export const metadata: Metadata = {
   title: { default: "MealHrs", template: "%s · MealHrs" },
@@ -22,22 +23,26 @@ export const viewport: Viewport = {
 };
 
 export default async function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
-  const [areasResult, vendorDashboardResult, initialAreaId, cookieStore] = await Promise.all([
+  const [areasResult, initialAreaId, cookieStore, sessionUser] = await Promise.all([
     repositories.delivery.getAreas(),
-    repositories.vendor.getDashboard(),
     getActiveAreaId(),
     cookies(),
+    getServerSessionUser(),
   ]);
+  const usesHttpApi = process.env.USE_HTTP_API === "true" || process.env.NEXT_PUBLIC_USE_HTTP_API === "true";
+  const vendorDashboardResult = !usesHttpApi || sessionUser?.role === "vendor" ? await repositories.vendor.getDashboard() : null;
   const initialAreas = areasResult.ok ? areasResult.data : [];
-  const initialIsVendorCustomerView = cookieStore.get("mealhrs_vendor_view")?.value === "1";
+  const isLiveApi = process.env.USE_HTTP_API === "true" || process.env.NEXT_PUBLIC_USE_HTTP_API === "true";
+  const initialIsVendorCustomerView = cookieStore.get("mealhrs_vendor_view")?.value === "1" && (!isLiveApi || sessionUser?.role === "vendor");
   return (
     <html lang="en-NG" suppressHydrationWarning data-scroll-behavior="smooth">
       <body suppressHydrationWarning>
         <Providers
           initialAreaId={initialAreaId}
           initialAreas={initialAreas}
-          vendorDashboard={vendorDashboardResult.ok ? vendorDashboardResult.data : null}
+          vendorDashboard={vendorDashboardResult?.ok ? vendorDashboardResult.data : null}
           initialIsVendorCustomerView={initialIsVendorCustomerView}
+          initialSessionUser={sessionUser}
         >
           {children}
         </Providers>

@@ -1,7 +1,7 @@
 import { asDishId, asMealDropId, asOfferId, asVendorId, ngn, type MealDrop } from "@mealhrs/domain";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { VendorContentView } from "./vendor-content-view";
 import { VendorDropsView } from "./vendor-drops-view";
 import { VendorMenuView } from "./vendor-menu-view";
@@ -41,7 +41,96 @@ const sampleOffer = {
   availableFulfillment: ["delivery" as const, "pickup" as const],
 };
 
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
+describe("vendor immediate menu HTTP mode", () => {
+  it("saves ordering hours alongside the current fulfillment settings", async () => {
+    vi.stubEnv("NEXT_PUBLIC_USE_HTTP_API", "true");
+    vi.resetModules();
+    const { VendorMenuView: LiveMenuView } = await import("./vendor-menu-view");
+    const fulfillment = { zones: [], pickupSettings: { mode: "pickup", addressNote: "Private", windowNote: "11 AM–7 PM" }, operatingSchedule: { weeklyHours: [], maxSimultaneousOrders: 5, pauseImmediate: false, pausePreorders: false, specialClosureNote: "" }, acceptsOrders: true };
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ items: [] })).mockResolvedValueOnce(Response.json(fulfillment)).mockResolvedValueOnce(Response.json(fulfillment));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<LiveMenuView menu={[]} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Ordering hours" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save ordering hours" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    const request = fetchMock.mock.calls[2]?.[1] as RequestInit;
+    expect(request.method).toBe("PUT");
+    expect(JSON.parse(request.body as string)).toMatchObject({ zones: [], pickupSettings: fulfillment.pickupSettings, operatingSchedule: { maxSimultaneousOrders: 12 }, acceptsOrders: true });
+    expect(await screen.findByRole("status")).toHaveTextContent("Ordering hours saved.");
+  });
+
+  it("disables availability for an out-of-stock dish", async () => {
+    vi.stubEnv("NEXT_PUBLIC_USE_HTTP_API", "true");
+    vi.resetModules();
+    const { VendorMenuView: LiveMenuView } = await import("./vendor-menu-view");
+    const record = { dish: sampleDish, offer: { ...sampleOffer, availability: { status: "unavailable", reason: "Out of stock" } }, dailyLimit: 25, remainingToday: 0, archived: false };
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ items: [record] }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<LiveMenuView menu={[]} />);
+    expect(await screen.findByRole("checkbox", { name: "Set Jollof Rice & Chicken availability" })).toBeDisabled();
+    expect(screen.getAllByText("Out of stock").length).toBeGreaterThan(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves existing carousel photos when editing a different field", async () => {
+    vi.stubEnv("NEXT_PUBLIC_USE_HTTP_API", "true");
+    vi.resetModules();
+    const { VendorMenuView: LiveMenuView } = await import("./vendor-menu-view");
+    const record = { dish: { ...sampleDish, imageUrls: ["/assets/hero-jollof.png", "/assets/egusi-pounded-yam.png"] }, offer: sampleOffer, dailyLimit: 25, remainingToday: 25, archived: false };
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ items: [record] })).mockResolvedValueOnce(Response.json({ item: record }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<LiveMenuView menu={[{ dish: sampleDish, offer: sampleOffer }]} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("Dish name"), { target: { value: "Jollof Rice Special" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save dish" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    const body = JSON.parse(fetchMock.mock.calls[1]?.[1]?.body as string);
+    expect(body.imageUrls).toEqual(record.dish.imageUrls);
+  });
+
+  it("uses the dish ID for availability updates and retains the old state on failure", async () => {
+    vi.stubEnv("NEXT_PUBLIC_USE_HTTP_API", "true");
+    vi.resetModules();
+    const { VendorMenuView: LiveMenuView } = await import("./vendor-menu-view");
+    const record = { dish: sampleDish, offer: sampleOffer, dailyLimit: 25, remainingToday: 25, archived: false };
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ items: [record] })).mockResolvedValueOnce(Response.json({ error: { code: "UNAVAILABLE", message: "Kitchen service unavailable" } }, { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<LiveMenuView menu={[{ dish: sampleDish, offer: sampleOffer }]} />);
+    const availability = await screen.findByRole("checkbox", { name: "Set Jollof Rice & Chicken availability" });
+    expect(availability).toBeChecked();
+    fireEvent.click(availability);
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Kitchen service unavailable"));
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(`/api/vendor/dishes/${sampleDish.id}`);
+    expect(availability).toBeChecked();
+  });
+
+  it("keeps a failed create in the dialog with an error", async () => {
+    vi.stubEnv("NEXT_PUBLIC_USE_HTTP_API", "true");
+    vi.resetModules();
+    const { VendorMenuView: LiveMenuView } = await import("./vendor-menu-view");
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ items: [] })).mockResolvedValueOnce(Response.json({ error: "Dish service unavailable" }, { status: 503 }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<LiveMenuView menu={[]} />);
+    await waitFor(() => expect(screen.getByText("No immediate dishes yet.")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Add dish" }));
+    fireEvent.change(screen.getByLabelText("Dish name"), { target: { value: "Moi moi" } });
+    fireEvent.change(screen.getByLabelText("Price (₦)"), { target: { value: "1200" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add to menu" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Dish service unavailable"));
+    expect(screen.getByRole("heading", { name: "Add a dish" })).toBeInTheDocument();
+    expect(screen.queryByText("Moi moi", { selector: "h2" })).not.toBeInTheDocument();
+  });
+});
+
 describe("vendor operations previews", () => {
+  it("opens Add dish when launched from the vendor customer-view shortcut", () => {
+    render(<VendorMenuView initialAddOpen menu={[{ dish: sampleDish, offer: sampleOffer }]} />);
+
+    expect(screen.getByRole("heading", { name: "Add a dish" })).toBeInTheDocument();
+  });
+
   it("shows the pre-order schedule only for scheduled batch dishes", () => {
     render(<VendorMenuView menu={[{ dish: sampleDish, offer: sampleOffer }]} />);
     fireEvent.click(screen.getByRole("button", { name: "Add dish" }));
@@ -107,6 +196,36 @@ describe("vendor operations previews", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: /Jollof Rice & Chicken/ }));
     fireEvent.click(screen.getByRole("button", { name: /(Publish pre-order batch|Publish drop preview)/i }));
     expect(screen.getByRole("alert")).toHaveTextContent(/Select at least one menu dish/i);
+  });
+
+  it("keeps the HTTP batch form open when the save request fails", async () => {
+    const upstream = vi.fn().mockResolvedValueOnce(Response.json({ items: [] }))
+      .mockResolvedValueOnce(Response.json({ error: { message: "Cutoff must be in the future." } }, { status: 400 }));
+    vi.stubGlobal("fetch", upstream);
+    render(<VendorDropsView httpMode mealDrops={[]} menu={[{ dish: sampleDish, offer: sampleOffer }]} now="2026-11-14T10:00:00+01:00" />);
+    await waitFor(() => expect(upstream).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Create Meal Drop" }));
+    fireEvent.change(screen.getByLabelText("Drop name"), { target: { value: "Sunday lunch" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save pre-order batch" }));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Cutoff must be in the future."));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.queryByText(/Repeat weekly/)).not.toBeInTheDocument();
+    expect(upstream.mock.calls[1]?.[1]?.method).toBe("POST");
+    vi.unstubAllGlobals();
+  });
+
+  it("checks a saved batch dish when its batch offer differs from the menu offer", () => {
+    const savedDrop: MealDrop = {
+      id: asMealDropId("drop-saved"), vendorId: asVendorId("vendor-amaka"), slug: "drop-saved",
+      name: "Sunday lunch", description: "Lunch batch", imageUrl: "/assets/hero-jollof.png",
+      timezone: "Africa/Lagos", cutoffAt: "2026-12-20T18:00:00+01:00",
+      fulfillmentDate: "2026-12-21", fulfillmentWindow: "13:00–16:00", status: "open",
+      capacity: 20, remainingCapacity: 20,
+      items: [{ dishId: sampleDish.id, offerId: asOfferId("offer-drop-drop-saved-dish-jollof-chicken"), quantityLimit: 4 }],
+    };
+    render(<VendorDropsView mealDrops={[savedDrop]} menu={[{ dish: sampleDish, offer: sampleOffer }]} now="2026-12-17T10:00:00+01:00" />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.getByRole("checkbox", { name: /Jollof Rice & Chicken/ })).toBeChecked();
   });
 
   it("duplicates an expired drop into an open upcoming Meal Drop", () => {

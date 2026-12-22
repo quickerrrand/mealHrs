@@ -10,9 +10,20 @@ import {
   ordersTable,
   coverageHubsTable,
   auditLogsTable,
+  postsTable,
+    vendorFollowsTable,
+    savedPostsTable,
+    postLikesTable,
+    postCommentsTable,
+    commentReactionsTable,
+  weeklyPlansTable,
+  weeklyPlanRequestsTable,
 } from "./index";
 
 export async function seedDatabase() {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("Demo seeding is disabled in production.");
+  }
   console.log("Starting idempotent database seeding...");
   const db = getDb();
 
@@ -21,6 +32,14 @@ export async function seedDatabase() {
 
   // 2. Safe teardown for idempotency (executed in child-to-parent order)
   await db.delete(auditLogsTable);
+  await db.delete(weeklyPlanRequestsTable);
+  await db.delete(weeklyPlansTable);
+    await db.delete(commentReactionsTable);
+    await db.delete(postCommentsTable);
+    await db.delete(postLikesTable);
+    await db.delete(savedPostsTable);
+    await db.delete(postsTable);
+    await db.delete(vendorFollowsTable);
   await db.delete(coverageHubsTable);
   await db.delete(ordersTable);
   await db.delete(mealDropsTable);
@@ -353,6 +372,11 @@ export async function seedDatabase() {
   ]);
 
   // 7. Seed Meal Drops (Pre-Order Batches with Countdown Timers)
+  await db.insert(postsTable).values([
+    { id: "post-amaka-jollof", vendorId: "vendor-amaka", caption: "Party jollof fresh from our kitchen, with grilled chicken on the side.", mediaJson: JSON.stringify({ kind: "image", src: "/assets/hero-jollof.png", width: 1080, height: 1350, alt: "Jollof rice with grilled chicken" }), linkedOfferId: "offer-dish-jollof-chicken", status: "published", publishedAt: new Date("2026-11-20T12:00:00Z") },
+    { id: "post-mama-egusi", vendorId: "vendor-mama-k", caption: "A warming bowl of egusi and pounded yam for the weekend.", mediaJson: JSON.stringify({ kind: "image", src: "/assets/egusi-pounded-yam.png", width: 1080, height: 1350, alt: "Egusi soup and pounded yam" }), linkedOfferId: "offer-dish-egusi-pounded-yam", status: "published", publishedAt: new Date("2026-11-21T12:00:00Z") },
+    { id: "post-butter-draft", vendorId: "vendor-butter-crumb", caption: "The next sourdough batch is almost ready.", mediaJson: JSON.stringify({ kind: "image", src: "/assets/bakery-drop.png", width: 1080, height: 1350, alt: "Freshly baked bread" }), status: "draft" },
+  ]);
   await db.insert(mealDropsTable).values([
     {
       id: "drop-amaka-sunday",
@@ -543,6 +567,10 @@ export async function seedDatabase() {
 
 // Allow direct CLI execution
 if (process.argv[1]?.includes("seed.ts")) {
+  if (process.env.SEED_DEMO_DATA !== "1") {
+    console.error("Set SEED_DEMO_DATA=1 to replace local data with demo fixtures.");
+    process.exit(1);
+  }
   seedDatabase()
     .then(() => process.exit(0))
     .catch((err) => {

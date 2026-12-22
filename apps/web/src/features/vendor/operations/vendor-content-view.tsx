@@ -1,8 +1,9 @@
 "use client";
 
 import type { VendorDashboardSnapshot, VendorPostInsight } from "@mealhrs/domain";
+import type { VendorPostInput, VendorPostRecord, VendorPostResponse, VendorPostsResponse, VendorPostUpdate } from "@mealhrs/contracts";
 import Image from "next/image";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { Status } from "@/components/ui/status";
@@ -17,8 +18,9 @@ type LocalPostItem = Readonly<{
   mediaKind: "video" | "image" | "carousel";
   imageUrl: string;
   linkedDishName: string;
-  status: "published" | "draft" | "scheduled";
-  scheduledFor?: string;
+  status: "published" | "draft" | "scheduled" | "hidden";
+  linkedOfferId?: string | undefined;
+  scheduledFor?: string | undefined;
   views: number;
   mealClicks: number;
   ordersAttributed: number;
@@ -28,18 +30,25 @@ type LocalPostItem = Readonly<{
 export function VendorContentView({
   contentDrafts,
   menu,
+  mealDrops = [],
   posts,
   postInsights = [],
+  httpMode = false,
+  now = "",
 }: Readonly<
   Pick<VendorDashboardSnapshot, "contentDrafts" | "menu" | "posts"> & {
     postInsights?: readonly VendorPostInsight[];
+    mealDrops?: VendorDashboardSnapshot["mealDrops"];
+    httpMode?: boolean;
+    now?: string;
   }
 >) {
   const [tab, setTab] = useState<ContentTab>("composer");
-  const initialCaption = contentDrafts[0]?.caption ?? "";
+  const initialCaption = httpMode ? "" : contentDrafts[0]?.caption ?? "";
   const [caption, setCaption] = useState(initialCaption);
-  const [offerId, setOfferId] = useState(contentDrafts[0]?.linkedOfferId ?? menu[0]?.offer.id ?? "");
-  const [mediaKind, setMediaKind] = useState<"video" | "image" | "carousel">("video");
+  const [offerId, setOfferId] = useState((httpMode ? undefined : contentDrafts[0]?.linkedOfferId) ?? menu[0]?.offer.id ?? "");
+  const [mediaKind, setMediaKind] = useState<"video" | "image" | "carousel">(httpMode ? "image" : "video");
+  const [photoUrl, setPhotoUrl] = useState(menu[0]?.dish.imageUrl ?? "");
   const [carouselImageUrls, setCarouselImageUrls] = useState<readonly string[]>([]);
   const [tags, setTags] = useState("jollof, lunch, ikotun");
   const [publishSchedule, setPublishSchedule] = useState<"now" | "later">("now");
@@ -48,6 +57,16 @@ export function VendorContentView({
   const [published, setPublished] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [replyDraft, setReplyDraft] = useState<Record<string, string>>({});
+  const [savedPosts, setSavedPosts] = useState<readonly VendorPostRecord[]>([]);
+  const [loading, setLoading] = useState(httpMode);
+  const [listError, setListError] = useState("");
+  const [formError, setFormError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const linkedMenu = useMemo(() => [...menu, ...mealDrops.flatMap((drop) => drop.items.flatMap((item) => {
+    const source = menu.find((entry) => entry.dish.id === item.dishId);
+    return source ? [{ dish: source.dish, offer: { ...source.offer, id: item.offerId, orderingMode: "meal_drop" as const } }] : [];
+  }))], [menu, mealDrops]);
 
   const [library, setLibrary] = useState<readonly LocalPostItem[]>(() => {
     const publishedEntries: LocalPostItem[] = posts.map((post) => {
@@ -60,6 +79,7 @@ export function VendorContentView({
         imageUrl: post.media.kind === "carousel" ? post.media.items[0]?.src ?? "/assets/hero-jollof.png" : post.media.kind === "video" ? post.media.poster ?? post.media.src : post.media.src,
         linkedDishName: linkedEntry?.dish.name ?? "Kitchen menu",
         status: "published",
+        linkedOfferId: post.linkedOfferId,
         views: insight?.views ?? 1200,
         mealClicks: insight?.mealClicks ?? 84,
         ordersAttributed: insight?.ordersAttributed ?? 5,
@@ -75,6 +95,7 @@ export function VendorContentView({
         imageUrl: linkedEntry?.dish.imageUrl ?? "/assets/hero-jollof.png",
         linkedDishName: linkedEntry?.dish.name ?? "Unlinked",
         status: draft.status,
+        linkedOfferId: draft.linkedOfferId,
         views: 0,
         mealClicks: 0,
         ordersAttributed: 0,
@@ -84,12 +105,99 @@ export function VendorContentView({
     return [...publishedEntries, ...draftEntries];
   });
 
-  const linked = useMemo(() => menu.find(({ offer }) => offer.id === offerId), [menu, offerId]);
+  useEffect(() => {
+    if (!httpMode) return;
+    let active = true;
+    void fetch("/api/vendor/posts", { cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Could not load saved posts.");
+        return response.json() as Promise<VendorPostsResponse>;
+      })
+      .then(({ items }) => { if (active) { setSavedPosts(items); setListError(""); } })
+      .catch(() => { if (active) setListError("Could not refresh saved posts. Try again later."); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [httpMode]);
+
+  const savedLibrary: readonly LocalPostItem[] = savedPosts.map(({ post, status, scheduledAt }) => {
+    const linkedEntry = linkedMenu.find(({ offer }) => offer.id === post.linkedOfferId);
+    const insight = postInsights.find((item) => item.postId === post.id);
+    return {
+      id: post.id, caption: post.caption, mediaKind: post.media.kind,
+      imageUrl: post.media.kind === "carousel" ? post.media.items[0]?.src ?? "/assets/hero-jollof.png" : post.media.kind === "video" ? post.media.poster ?? post.media.src : post.media.src,
+      linkedDishName: linkedEntry?.dish.name ?? "Unlinked", linkedOfferId: post.linkedOfferId,
+      status, scheduledFor: scheduledAt, views: insight?.views ?? 0,
+      mealClicks: insight?.mealClicks ?? 0, ordersAttributed: insight?.ordersAttributed ?? 0,
+      comments: insight?.comments ?? [],
+    };
+  });
+
+  const visibleLibrary = httpMode ? savedLibrary : library;
+
+  const linked = useMemo(() => linkedMenu.find(({ offer }) => offer.id === offerId), [linkedMenu, offerId]);
   const previewAssets = useMemo(() => menu.flatMap(({ dish }) => (dish.imageUrls?.length ? dish.imageUrls : [dish.imageUrl]).map((imageUrl, index) => ({ id: `${dish.id}-${index}`, imageUrl, name: index ? `${dish.name} · photo ${index + 1}` : dish.name }))), [menu]);
   const toggleCarouselAsset = (imageUrl: string) => {
     setCarouselImageUrls((current) => current.includes(imageUrl)
       ? current.filter((url) => url !== imageUrl)
       : current.length < 4 ? [...current, imageUrl] : current);
+  };
+
+  const requestPost = async (input: VendorPostInput | VendorPostUpdate, id?: string) => {
+    const response = await fetch(`/api/vendor/posts${id ? `/${encodeURIComponent(id)}` : ""}`, {
+      method: id ? "PATCH" : "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input),
+    });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({})) as { error?: string | { message?: string } };
+      throw new Error(typeof payload.error === "string" ? payload.error : payload.error?.message || "Could not save post. Try again.");
+    }
+    const payload = await response.json() as VendorPostResponse;
+    if (!payload.item?.post?.id) throw new Error("The server did not return the saved post.");
+    setSavedPosts((current) => [payload.item, ...current.filter((entry) => entry.post.id !== payload.item.post.id)]);
+    return payload.item;
+  };
+
+  const saveHttpPost = async (status: VendorPostInput["status"]) => {
+    if (saving) return;
+    setFormError("");
+    if (!caption.trim()) { setFormError("Add a caption before saving."); return; }
+    if (mediaKind === "video") { setFormError("Video upload and publishing are not available yet."); return; }
+    if (mediaKind === "carousel" && carouselImageUrls.length < 2) { setFormError("Select 2–4 photos for a carousel."); return; }
+    const source = photoUrl;
+    if (mediaKind === "image" && !source) { setFormError("Choose a meal with a photo."); return; }
+    const scheduledIso = scheduledAt ? `${scheduledAt}:00+01:00` : "";
+    if (status === "scheduled" && (!scheduledAt || Number.isNaN(Date.parse(scheduledIso)) || Date.parse(scheduledIso) <= Date.now())) {
+      setFormError("Choose a future publish date and time in WAT."); return;
+    }
+    const asset = (src: string) => ({ kind: "image" as const, src, width: 640, height: 360, alt: linked?.dish.name ?? "Food photograph" });
+    const input: VendorPostInput = {
+      caption: caption.trim(),
+      media: mediaKind === "carousel" ? { kind: "carousel", items: carouselImageUrls.map(asset) } : asset(source!),
+      ...(offerId ? { linkedOfferId: offerId } : {}), status,
+      ...(status === "scheduled" ? { scheduledAt: scheduledIso } : {}),
+    };
+    setSaving(true);
+    try {
+      await requestPost(editingId ? { ...input, linkedOfferId: offerId || null } : input, editingId ?? undefined);
+      setPublished(status === "published");
+      setFeedback(status === "draft" ? "Draft saved." : status === "scheduled" ? "Post scheduled." : "Post published.");
+      setEditingId(null);
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : "Could not save post. Try again.");
+    } finally { setSaving(false); }
+  };
+
+  const changeSavedStatus = async (item: LocalPostItem, status: VendorPostInput["status"]) => {
+    setFormError("");
+    setSaving(true);
+    try {
+      const record = savedPosts.find((entry) => entry.post.id === item.id);
+      if (!record || record.post.media.kind === "video") throw new Error("This post cannot be changed here.");
+      const media = record.post.media.kind === "carousel" ? { kind: "carousel" as const, items: [...record.post.media.items] } : record.post.media;
+      await requestPost({ caption: record.post.caption, media,
+        ...(record.post.linkedOfferId ? { linkedOfferId: record.post.linkedOfferId } : {}), status }, item.id);
+      setFeedback(status === "hidden" ? "Post hidden." : "Post published.");
+    } catch (error) { setFormError(error instanceof Error ? error.message : "Could not update post."); }
+    finally { setSaving(false); }
   };
 
   const handleSaveDraft = () => {
@@ -141,8 +249,9 @@ export function VendorContentView({
     setFeedback("Reply added in this frontend preview.");
   };
 
-  const publishedItems = library.filter((item) => item.status === "published");
-  const draftItems = library.filter((item) => item.status === "draft" || item.status === "scheduled");
+  const isPublic = (item: LocalPostItem) => item.status === "published" || (httpMode && item.status === "scheduled" && Boolean(item.scheduledFor) && Date.parse(item.scheduledFor ?? "") <= Date.parse(now));
+  const publishedItems = visibleLibrary.filter(isPublic);
+  const draftItems = visibleLibrary.filter((item) => !isPublic(item));
 
   return (
     <div>
@@ -159,6 +268,9 @@ export function VendorContentView({
           {feedback}
         </p>
       ) : null}
+      {formError ? <Notice tone="danger">{formError}</Notice> : null}
+      {httpMode && listError ? <Notice tone="danger">{listError}</Notice> : null}
+      {httpMode && loading ? <p role="status">Loading saved posts…</p> : null}
 
       <div className={styles.tabs} role="tablist" aria-label="Content views">
         {(
@@ -190,12 +302,12 @@ export function VendorContentView({
                   value={mediaKind}
                   onChange={(event) => setMediaKind(event.target.value as "video" | "image" | "carousel")}
                 >
-                  <option value="video">Short food video (Reel)</option>
+                  <option value="video" disabled={httpMode}>Short food video (Reel)</option>
                   <option value="image">Food photograph</option>
                   <option value="carousel">Photo carousel</option>
                 </select>
               </label>
-              <label className={styles.field}>
+              {!httpMode ? <label className={styles.field}>
                 <span>Media upload state preview</span>
                 <select
                   value={uploadState}
@@ -204,13 +316,13 @@ export function VendorContentView({
                   <option value="ready">Processed &amp; thumbnail ready</option>
                   <option value="failed">Simulate upload failure</option>
                 </select>
-              </label>
+              </label> : <p>Choose an existing dish photo. Video upload and publishing are not available yet.</p>}
             </div>
 
             {mediaKind === "carousel" ? (
               <fieldset className={styles.field}>
-                <legend>Select 2–4 existing preview photos</legend>
-                <span>These preview assets are not uploaded or saved.</span>
+                <legend>Select 2–4 existing {httpMode ? "dish" : "preview"} photos</legend>
+                <span>{httpMode ? "These existing dish photos will be used for the saved post." : "These preview assets are not uploaded or saved."}</span>
                 <div className={styles.carouselAssets}>
                   {previewAssets.map((dish) => (
                     <label key={dish.id} className={styles.carouselAsset}>
@@ -256,21 +368,29 @@ export function VendorContentView({
                     setPublished(false);
                   }}
                 >
-                  {menu.map(({ dish, offer }) => (
+                  {httpMode ? <option value="">No linked meal</option> : null}
+                  {linkedMenu.map(({ dish, offer }) => (
                     <option key={offer.id} value={offer.id}>
                       {dish.name} · {offer.orderingMode === "immediate" ? "Available now" : "Pre-order batch"}
                     </option>
                   ))}
                 </select>
               </label>
-              <label className={styles.field}>
+              {httpMode && mediaKind === "image" ? <label className={styles.field}>
+                <span>Existing dish photo</span>
+                <select value={photoUrl} onChange={(event) => setPhotoUrl(event.target.value)}>
+                  {!previewAssets.some((asset) => asset.imageUrl === photoUrl) && photoUrl ? <option value={photoUrl}>Current post photo</option> : null}
+                  {previewAssets.map((asset) => <option key={asset.id} value={asset.imageUrl}>{asset.name}</option>)}
+                </select>
+              </label> : null}
+              {!httpMode ? <label className={styles.field}>
                 <span>Food tags</span>
                 <input
                   value={tags}
                   onChange={(event) => setTags(event.target.value)}
                   placeholder="e.g. jollof, smoky, lunch"
                 />
-              </label>
+              </label> : null}
             </div>
 
             <div className={styles.menuFormGrid}>
@@ -297,27 +417,27 @@ export function VendorContentView({
             </div>
 
             <div className={styles.actionGroup}>
-              <Button variant="secondary" type="button" onClick={handleSaveDraft}>
+              <Button variant="secondary" type="button" disabled={saving} onClick={() => { if (httpMode) { void saveHttpPost("draft"); return; } handleSaveDraft(); }}>
                 Save draft
               </Button>
               <Button
                 type="button"
-                disabled={!caption.trim() || uploadState === "failed" || (mediaKind === "carousel" && carouselImageUrls.length < 2)}
-                onClick={handlePublishPreview}
+                disabled={saving || !caption.trim() || uploadState === "failed" || (mediaKind === "carousel" && carouselImageUrls.length < 2) || (httpMode && mediaKind === "video")}
+                onClick={() => { if (httpMode) { void saveHttpPost(publishSchedule === "later" ? "scheduled" : "published"); return; } handlePublishPreview(); }}
               >
-                {publishSchedule === "later" ? "Schedule preview" : "Publish preview"}
+                {saving ? "Saving…" : publishSchedule === "later" ? httpMode ? "Schedule post" : "Schedule preview" : httpMode ? "Publish post" : "Publish preview"}
               </Button>
             </div>
 
-            {published ? <Status tone="success">Published in this frontend preview</Status> : null}
+            {published ? <Status tone="success">{httpMode ? "Published" : "Published in this frontend preview"}</Status> : null}
           </section>
 
           <aside className={`card ${styles.preview}`}>
-            {linked ? <Image src={mediaKind === "carousel" ? carouselImageUrls[0] ?? linked.dish.imageUrl : linked.dish.imageUrl} alt={linked.dish.name} width={640} height={360} /> : null}
+            {(mediaKind === "image" && httpMode ? photoUrl : linked?.dish.imageUrl) ? <Image src={mediaKind === "carousel" ? carouselImageUrls[0] ?? linked?.dish.imageUrl ?? "" : httpMode && mediaKind === "image" ? photoUrl : linked?.dish.imageUrl ?? ""} alt={linked?.dish.name ?? "Food photograph"} width={640} height={360} /> : null}
             <div>
               <div className="cluster">
                 <Status tone={published ? "success" : "neutral"}>
-                  {published ? "Published preview" : publishSchedule === "later" ? "Scheduled preview" : "Draft preview"}
+                  {published ? httpMode ? "Published" : "Published preview" : publishSchedule === "later" ? "Scheduled preview" : "Draft preview"}
                 </Status>
                 <span className={styles.previewPill}>{mediaKind === "video" ? "Short video" : mediaKind === "carousel" ? `Photo carousel (${carouselImageUrls.length})` : "Photo"}</span>
               </div>
@@ -333,17 +453,18 @@ export function VendorContentView({
         </div>
       ) : (
         <section className={styles.list} aria-label={tab === "published" ? "Published food posts" : "Drafts and scheduled posts"}>
+          {!loading && (tab === "published" ? publishedItems : draftItems).length === 0 ? <p>No {tab === "published" ? "published posts" : "drafts or scheduled posts"} yet.</p> : null}
           {(tab === "published" ? publishedItems : draftItems).map((item) => (
             <article className={`card ${styles.postLibraryCard}`} key={item.id}>
               <Image src={item.imageUrl} alt={item.linkedDishName} width={192} height={164} />
               <div>
                 <div className="cluster">
-                  <Status tone={item.status === "published" ? "success" : "warning"}>{item.status}</Status>
+                  <Status tone={isPublic(item) ? "success" : "warning"}>{isPublic(item) ? "published" : item.status}</Status>
                   <span className={styles.previewPill}>{item.mediaKind}</span>
                   <span className={styles.reference}>{item.linkedDishName}</span>
                 </div>
                 <h2 style={{ fontSize: "0.92rem", margin: "7px 0 4px" }}>{item.caption}</h2>
-                {item.scheduledFor ? <p className="vendor-muted">Scheduled: {item.scheduledFor}</p> : null}
+                {item.scheduledFor ? <p className="vendor-muted">Scheduled (WAT): {new Date(item.scheduledFor).toLocaleString("en-NG", { timeZone: "Africa/Lagos" })}</p> : null}
                 <div className={styles.postStats}>
                   <span>{item.views.toLocaleString("en-NG")} views</span>
                   <span>{item.mealClicks} meal clicks</span>
@@ -394,11 +515,26 @@ export function VendorContentView({
                   type="button"
                   onClick={() => {
                     setCaption(item.caption);
+                    if (httpMode) {
+                      const record = savedPosts.find((entry) => entry.post.id === item.id);
+                      if (record) {
+                        setEditingId(item.id);
+                        setOfferId(record.post.linkedOfferId ?? "");
+                        setMediaKind(record.post.media.kind);
+                        setPhotoUrl(record.post.media.kind === "image" ? record.post.media.src : linkedMenu.find(({ offer }) => offer.id === record.post.linkedOfferId)?.dish.imageUrl ?? "");
+                        setCarouselImageUrls(record.post.media.kind === "carousel" ? record.post.media.items.map((asset) => asset.src) : []);
+                        setPublishSchedule(record.status === "scheduled" ? "later" : "now");
+                        setScheduledAt(record.scheduledAt ? new Date(record.scheduledAt).toLocaleString("sv-SE", { timeZone: "Africa/Lagos" }).replace(" ", "T").slice(0, 16) : "");
+                        setFormError("");
+                      }
+                    }
                     setTab("composer");
                   }}
                 >
                   Load in editor
                 </Button>
+                {httpMode && isPublic(item) ? <Button size="sm" variant="secondary" type="button" disabled={saving} onClick={() => void changeSavedStatus(item, "hidden")}>Hide</Button> : null}
+                {httpMode && !isPublic(item) ? <Button size="sm" variant="secondary" type="button" disabled={saving} onClick={() => void changeSavedStatus(item, "published")}>Publish</Button> : null}
               </div>
             </article>
           ))}

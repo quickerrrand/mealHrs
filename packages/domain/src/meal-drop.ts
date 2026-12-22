@@ -1,6 +1,6 @@
 import type { DishId, MealDropId, OfferId, VendorId } from "./ids";
 
-export type MealDropStatus = "upcoming" | "open" | "cutoff_passed" | "sold_out" | "cancelled";
+export type MealDropStatus = "upcoming" | "open" | "paused" | "cutoff_passed" | "sold_out" | "cancelled";
 
 export type MealDrop = Readonly<{
   id: MealDropId;

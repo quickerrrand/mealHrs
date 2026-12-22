@@ -9,7 +9,8 @@
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests",
-    "seed": "tsx src/db/seed.ts"
+    "seed": "tsx src/db/seed.ts",
+    "provision:user": "tsx src/db/provision-user.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.17",

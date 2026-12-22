@@ -28,6 +28,7 @@ import styles from "./vendor-insights.module.css";
 import { useCustomerActivity } from "@/lib/customer-activity-context";
 
 type SettingsTab = "general" | "availability" | "team" | "payout";
+const httpMode = process.env.NEXT_PUBLIC_USE_HTTP_API === "true";
 
 export function VendorSettingsView({
   settings,
@@ -82,6 +83,8 @@ export function VendorSettingsView({
     Boolean(operatingSchedule?.specialClosureNote),
   );
   const [availabilitySaved, setAvailabilitySaved] = useState(false);
+  const [availabilityPending, setAvailabilityPending] = useState(false);
+  const [availabilityError, setAvailabilityError] = useState("");
 
   // Payout bank state
   const [bankInfo, setBankInfo] = useState<VendorPayoutAccountPreview>(payoutAccount);
@@ -97,8 +100,36 @@ export function VendorSettingsView({
     setSaved(true);
   };
 
-  const saveAvailabilitySettings = () => {
-    setAvailabilitySaved(true);
+  const saveAvailabilitySettings = async () => {
+    setAvailabilitySaved(false);
+    setAvailabilityError("");
+    if (!httpMode) { setAvailabilitySaved(true); return; }
+    setAvailabilityPending(true);
+    try {
+      const current = await fetch("/api/vendor/fulfillment", { cache: "no-store" });
+      const settings: unknown = await current.json().catch(() => null);
+      if (!current.ok || !settings || typeof settings !== "object" || !("zones" in settings) || !("pickupSettings" in settings) || !("operatingSchedule" in settings) || !settings.operatingSchedule || typeof settings.operatingSchedule !== "object") {
+        throw new Error("Could not load current fulfillment settings. Try again.");
+      }
+      const operatingSchedule = {
+        ...settings.operatingSchedule,
+        maxSimultaneousOrders: maxOrders,
+        pauseImmediate,
+        pausePreorders,
+        specialClosureNote: closureEnabled ? specialClosure.trim() : "",
+      };
+      const saved = await fetch("/api/vendor/fulfillment", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ zones: settings.zones, pickupSettings: settings.pickupSettings, operatingSchedule, acceptsOrders }),
+      });
+      if (!saved.ok) throw new Error("Could not save availability rules. Try again.");
+      setAvailabilitySaved(true);
+    } catch (cause) {
+      setAvailabilityError(cause instanceof Error ? cause.message : "Could not save availability rules. Try again.");
+    } finally {
+      setAvailabilityPending(false);
+    }
   };
 
   const inviteMember = (event: FormEvent<HTMLFormElement>) => {
@@ -479,13 +510,14 @@ export function VendorSettingsView({
             </div>
 
             <div className={styles.formFoot}>
-              <Button type="button" onClick={saveAvailabilitySettings}>
+              <Button type="button" disabled={availabilityPending} onClick={() => void saveAvailabilitySettings()}>
                 Save availability rules
               </Button>
+              {availabilityError ? <p className={styles.formHint} role="alert">{availabilityError}</p> : null}
               {availabilitySaved ? (
                 <p className={`${styles.formHint} ${styles.saved}`} role="status">
                   <Check aria-hidden="true" size={14} />
-                  Availability preferences saved locally
+                  {httpMode ? "Availability rules saved" : "Availability preferences saved locally"}
                 </p>
               ) : null}
             </div>

@@ -3,7 +3,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { CustomerContextProvider } from "./customer-context";
-import type { ActiveArea } from "./customer-context";
+import type { ActiveArea, SessionUser } from "./customer-context";
 import type { AreaId } from "@mealhrs/domain";
 import type { VendorDashboardSnapshot } from "@mealhrs/domain";
 import { MenuPreviewProvider } from "./menu-preview-context";
@@ -18,12 +18,14 @@ export function Providers({
   initialAreas,
   vendorDashboard,
   initialIsVendorCustomerView = false,
+  initialSessionUser = null,
 }: {
   children: ReactNode;
   initialAreaId: AreaId;
   initialAreas: readonly ActiveArea[];
   vendorDashboard: VendorDashboardSnapshot | null;
   initialIsVendorCustomerView?: boolean;
+  initialSessionUser?: SessionUser | null;
 }) {
   const [queryClient] = useState(
     () =>
@@ -45,6 +47,7 @@ export function Providers({
         initialAreaId={initialAreaId}
         initialAreas={initialAreas}
         initialIsVendorCustomerView={initialIsVendorCustomerView}
+        initialSessionUser={initialSessionUser}
       >
         <StorefrontPreviewProvider dashboard={vendorDashboard}>
           <DeliveryPreviewProvider dashboard={vendorDashboard}>

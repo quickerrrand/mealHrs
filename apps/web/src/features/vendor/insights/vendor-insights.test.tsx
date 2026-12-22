@@ -1,6 +1,6 @@
 import { asAreaId, ngn } from "@mealhrs/domain";
-import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { VendorWorkspaceProvider } from "../vendor-workspace-context";
 import { DeliveryView, EarningsView, AnalyticsView, StorefrontView, SettingsView } from "./vendor-insights";
 
@@ -136,7 +136,25 @@ const sampleSettings = {
   emailDigest: true,
 };
 
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
 describe("Vendor Insights Tabs", () => {
+  it("saves master availability and pause rules in HTTP mode", async () => {
+    vi.stubEnv("NEXT_PUBLIC_USE_HTTP_API", "true");
+    vi.resetModules();
+    const { VendorSettingsView } = await import("./vendor-settings-view");
+    const fulfillment = { zones: sampleZones, pickupSettings: samplePickup, acceptsOrders: true, operatingSchedule: { weeklyHours: [], maxSimultaneousOrders: 12, pauseImmediate: false, pausePreorders: false, specialClosureNote: "" } };
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(fulfillment)).mockResolvedValueOnce(Response.json(fulfillment));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<VendorWorkspaceProvider><VendorSettingsView settings={sampleSettings} operatingSchedule={fulfillment.operatingSchedule} /></VendorWorkspaceProvider>);
+    fireEvent.click(screen.getByRole("tab", { name: /Availability & limits/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Save availability rules" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    const request = fetchMock.mock.calls[1]?.[1] as RequestInit;
+    expect(JSON.parse(request.body as string)).toMatchObject({ acceptsOrders: true, zones: sampleZones, operatingSchedule: { maxSimultaneousOrders: 12, pauseImmediate: false, pausePreorders: false } });
+    expect(await screen.findByText("Availability rules saved")).toBeInTheDocument();
+  });
+
   it("DeliveryView: removes a delivery zone and toggles eligibility preview mode", () => {
     render(
       <DeliveryView

@@ -2,9 +2,10 @@
 
 import * as Dialog from "@radix-ui/react-dialog";
 import type { CustomerProfile, Order } from "@mealhrs/domain";
-import { Bell, Bookmark, ChevronRight, Heart, HelpCircle, LogOut, MapPin, Settings, Store, UserRound } from "lucide-react";
+import { Bell, Bookmark, CalendarDays, ChevronRight, Heart, HelpCircle, LogOut, MapPin, Settings, Store, UserRound } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Status } from "@/components/ui/status";
 import { useCustomerContext } from "@/lib/customer-context";
@@ -12,7 +13,8 @@ import styles from "./account.module.css";
 
 export function ProfileScreen({ activeOrder, profile }: Readonly<{ activeOrder: Order | null; profile: CustomerProfile }>) {
   const router = useRouter();
-  const { isSignedIn, isVendorCustomerView, setPendingIntent, setSignedIn } = useCustomerContext();
+  const { isSignedIn, isVendorCustomerView, setPendingIntent, signOut: endSession } = useCustomerContext();
+  const [signOutError, setSignOutError] = useState("");
 
   if (!isSignedIn) {
     return (
@@ -27,9 +29,11 @@ export function ProfileScreen({ activeOrder, profile }: Readonly<{ activeOrder: 
     );
   }
 
-  const signOut = () => {
-    setSignedIn(false);
+  const signOut = async () => {
+    if (!await endSession()) { setSignOutError("Could not sign out. Please try again."); return; }
     setPendingIntent("/profile");
+    router.push("/auth");
+    router.refresh();
   };
 
   return (
@@ -52,6 +56,7 @@ export function ProfileScreen({ activeOrder, profile }: Readonly<{ activeOrder: 
               <Link className={styles.shortcut} href="/following"><span><Heart aria-hidden="true" /></span>Following</Link>
               <Link className={styles.shortcut} href="/notifications"><span><Bell aria-hidden="true" /></span>Notifications</Link>
               <Link className={styles.shortcut} href="/profile/addresses"><span><MapPin aria-hidden="true" /></span>Addresses</Link>
+              <Link className={styles.shortcut} href="/profile/weekly-plans"><span><CalendarDays aria-hidden="true" /></span>Weekly plans</Link>
             </div>
           </section>
           <section className="surface-section" aria-labelledby="account-links-title">
@@ -68,10 +73,11 @@ export function ProfileScreen({ activeOrder, profile }: Readonly<{ activeOrder: 
                   <Dialog.Overlay className={styles.dialogOverlay} />
                   <Dialog.Content className={styles.confirmDialog} role="dialog" aria-modal="true" aria-describedby="signout-description">
                     <Dialog.Title>Sign out of MealHrs?</Dialog.Title>
+                    {signOutError ? <p role="alert">{signOutError}</p> : null}
                     <Dialog.Description id="signout-description">This only changes the local frontend preview. Your mock orders remain available.</Dialog.Description>
                     <div className={styles.dialogActions}>
                       <Dialog.Close asChild><Button variant="secondary">Stay signed in</Button></Dialog.Close>
-                      <Dialog.Close asChild><Button variant="danger" onClick={signOut}>Sign out</Button></Dialog.Close>
+                      <Button variant="danger" onClick={signOut}>Sign out</Button>
                     </div>
                   </Dialog.Content>
                 </Dialog.Portal>
