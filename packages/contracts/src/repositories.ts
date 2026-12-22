@@ -128,3 +128,86 @@ export interface AppRepositories {
   vendor: VendorRepository;
   admin: AdminRepository;
 }
+
+/* ========================================================================== */
+/* Phase 4 operator (vendor + admin): owned by the web operator agent.        */
+/* Declaration merging adds methods to VendorRepository / AdminRepository.    */
+/* ========================================================================== */
+
+export interface VendorRepository {
+  /** GET /v1/vendor/catalog for the signed-in kitchen. */
+  getCatalog(): Promise<Result<import("./api").VendorCatalogResponse>>;
+  createDish(input: import("./api").VendorDishInput): Promise<Result<import("./api").VendorDish>>;
+  updateDish(dishId: string, input: import("./api").VendorDishPatch): Promise<Result<import("./api").VendorDish>>;
+  /** DELETE /v1/vendor/dishes/:id (soft archive). */
+  archiveDish(dishId: string): Promise<Result<null>>;
+  createMealDrop(input: import("./api").MealDropCreateInput): Promise<Result<import("./api").VendorMealDrop>>;
+  /** status 'cancelled' is final and refunds every paid order of the drop. */
+  updateMealDrop(
+    mealDropId: string,
+    input: import("./api").MealDropPatchInput,
+  ): Promise<Result<Readonly<{ mealDrop: import("./api").VendorMealDrop; refundedOrders: number }>>>;
+  replaceZones(input: import("./api").VendorZonesInput): Promise<Result<Readonly<{ zones: readonly import("./api").VendorZone[] }>>>;
+  updateStorefront(input: import("./api").VendorStorefrontPatch): Promise<Result<import("./api").VendorStorefrontSettings>>;
+  setHours(input: import("./api").OperatingHours): Promise<Result<import("./api").OperatingHours>>;
+  /** POST /v1/vendor-applications (any signed-in user without a kitchen). */
+  submitApplication(input: import("./api").VendorApplicationInput): Promise<Result<import("./api").VendorApplication>>;
+  /** GET /v1/vendor-applications/mine; null when the user has not applied. */
+  getMyApplication(): Promise<Result<import("./api").VendorApplication | null>>;
+  /** 403 feature_disabled while FEATURE_PAYOUTS is off. */
+  getBalance(): Promise<Result<import("./api").VendorBalance>>;
+  getPayouts(): Promise<Result<readonly import("./api").PayoutLine[]>>;
+  /** GET /v1/notifications (the signed-in user's own). */
+  getNotifications(): Promise<Result<readonly import("./api").Notification[]>>;
+  markNotificationRead(notificationId: string): Promise<Result<null>>;
+}
+
+export interface AdminRepository {
+  listVendorApplications(): Promise<Result<readonly import("./api").VendorApplication[]>>;
+  /** POST /v1/admin/vendors/:vendorId/review. */
+  reviewVendorApplication(
+    vendorId: string,
+    input: import("./api").VendorApplicationReviewInput,
+  ): Promise<Result<import("./api").VendorApplication>>;
+  /** Visible reviews of one kitchen (GET /v1/catalog/vendors/:id/reviews); there is no admin-wide review list. */
+  listVendorReviews(vendorId: string): Promise<Result<import("./api").VendorReviewsResponse>>;
+  hideReview(reviewId: string, input: import("./api").ModerationReasonInput): Promise<Result<null>>;
+  listSupportCases(): Promise<Result<readonly import("./api").AdminSupportCase[]>>;
+  resolveSupportCase(caseId: string, input: import("./api").SupportResolveInput): Promise<Result<import("./api").SupportCase>>;
+  setUserStatus(userId: string, input: import("./api").UserStatusInput): Promise<Result<Readonly<{ id: string; status: "active" | "restricted" }>>>;
+  /** 403 feature_disabled while FEATURE_PAYOUTS is off. */
+  listPayoutBatches(): Promise<Result<readonly import("./api").PayoutBatch[]>>;
+  createPayoutBatch(input: import("./api").CreatePayoutBatchInput): Promise<Result<import("./api").PayoutBatch>>;
+}
+
+/* ========================================================================== */
+/* Phase 4 customer: owned by the web end-user agent.                         */
+/* Declaration merging adds a `customer` repository to AppRepositories.       */
+/* ========================================================================== */
+
+export interface CustomerRepository {
+  /** GET /v1/catalog/vendors/:vendorId/reviews (public, hidden reviews excluded). */
+  getVendorReviews(vendorId: VendorId): Promise<Result<import("./api").VendorReviewsResponse>>;
+  /** POST /v1/orders/:id/review: owner only, once per delivered order. */
+  submitReview(orderId: OrderId, input: import("./api").ReviewInput): Promise<Result<import("./api").PublicReview>>;
+  /** GET /v1/support/cases: the signed-in user's own cases. */
+  listSupportCases(): Promise<Result<readonly import("./api").SupportCase[]>>;
+  createSupportCase(input: import("./api").SupportCaseInput): Promise<Result<import("./api").SupportCase>>;
+  /** PATCH /v1/account/profile (name and email; the phone changes only through OTP). */
+  updateProfile(input: import("./api").ProfilePatchInput): Promise<Result<CustomerProfile>>;
+  createAddress(input: import("./api").AddressInput): Promise<Result<CustomerAddress>>;
+  /** PATCH /v1/account/addresses/:id { isDefault: true }. */
+  setDefaultAddress(addressId: string): Promise<Result<CustomerAddress>>;
+  deleteAddress(addressId: string): Promise<Result<null>>;
+  /** PUT (saved) or DELETE (unsaved) /v1/discovery/saved-posts/:postId; idempotent. */
+  setPostSaved(postId: string, saved: boolean): Promise<Result<null>>;
+  /** PUT (follow) or DELETE (unfollow) /v1/discovery/follows/:vendorId; idempotent. */
+  setVendorFollowed(vendorId: VendorId, following: boolean): Promise<Result<null>>;
+  /** GET /v1/notifications: the signed-in user's newest 50. */
+  getNotifications(): Promise<Result<readonly import("./api").Notification[]>>;
+  markNotificationRead(notificationId: string): Promise<Result<null>>;
+}
+
+export interface AppRepositories {
+  customer: CustomerRepository;
+}

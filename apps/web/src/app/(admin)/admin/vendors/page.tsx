@@ -1,7 +1,9 @@
-import { VendorReviewView } from "@/features/admin/operations/admin-operations";
-import { loadAdminDashboard } from "@/features/admin/admin-data";
+import { reviewVendorApplicationAction } from "@/features/admin/actions";
+import { VendorApplicationsView } from "@/features/admin/operator/vendor-applications-view";
+import { repositories } from "@/lib/repositories";
 
 export default async function Page() {
-  const data = await loadAdminDashboard();
-  return <VendorReviewView vendors={data.vendors} />;
+  const result = await repositories.admin.listVendorApplications();
+  if (!result.ok) throw new Error(result.error.message);
+  return <VendorApplicationsView applications={result.data} onReview={reviewVendorApplicationAction} />;
 }

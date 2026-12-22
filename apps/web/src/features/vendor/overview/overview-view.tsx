@@ -16,10 +16,26 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { Status } from "@/components/ui/status";
+import { useState } from "react";
+import { ActionNotice, type ActionFailure, type ActionResult } from "@/components/action-feedback";
 import { useVendorWorkspace } from "../vendor-workspace-context";
 
-export function VendorOverviewView({ snapshot }: Readonly<{ snapshot: VendorDashboardSnapshot }>) {
+/** With `onSetAcceptsOrders` (HTTP mode) pausing saves storefront.acceptsOrders; without it the toggle is a local preview. */
+export function VendorOverviewView({
+  snapshot,
+  onSetAcceptsOrders,
+}: Readonly<{ snapshot: VendorDashboardSnapshot; onSetAcceptsOrders?: (input: { acceptsOrders: boolean }) => Promise<ActionResult<unknown>> }>) {
   const { acceptsOrders, displayName, pauseImmediate, pausePreorders, setAcceptsOrders } = useVendorWorkspace();
+  const [pauseFailure, setPauseFailure] = useState<ActionFailure | null>(null);
+  const [pausing, setPausing] = useState(false);
+  const togglePause = async () => {
+    if (!onSetAcceptsOrders) return setAcceptsOrders(!acceptsOrders);
+    setPausing(true);
+    const result = await onSetAcceptsOrders({ acceptsOrders: !acceptsOrders });
+    setPausing(false);
+    setPauseFailure(result.ok ? null : result);
+    if (result.ok) setAcceptsOrders(!acceptsOrders);
+  };
   const firstName = displayName.split("'")[0]?.split(/\s+/)[0] ?? snapshot.vendor.name;
 
   const cards = [
@@ -73,11 +89,12 @@ export function VendorOverviewView({ snapshot }: Readonly<{ snapshot: VendorDash
           <Status tone={acceptsOrders ? "success" : "neutral"}>
             {acceptsOrders ? "Accepting orders" : "Orders paused"}
           </Status>
-          <Button size="sm" variant="secondary" onClick={() => setAcceptsOrders(!acceptsOrders)}>
+          <Button size="sm" variant="secondary" disabled={pausing} onClick={togglePause}>
             {acceptsOrders ? "Pause orders" : "Resume orders"}
           </Button>
         </div>
       </header>
+      <ActionNotice failure={pauseFailure} />
 
       {!verificationComplete ? (
         <Notice tone="info">
@@ -260,9 +277,11 @@ export function VendorOverviewView({ snapshot }: Readonly<{ snapshot: VendorDash
         </div>
       </section>
 
-      <p className="vendor-preview-note">
-        All operational changes in this workspace are frontend previews. No customer order, payout, or storefront data is changed.
-      </p>
+      {onSetAcceptsOrders ? null : (
+        <p className="vendor-preview-note">
+          All operational changes in this workspace are frontend previews. No customer order, payout, or storefront data is changed.
+        </p>
+      )}
     </div>
   );
 }

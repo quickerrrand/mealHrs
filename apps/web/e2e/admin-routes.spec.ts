@@ -26,17 +26,31 @@ for (const route of adminRoutes) {
   });
 }
 
-test("admin operations stay local and truthful", async ({ page }) => {
+test("admin operations call the API and never fake success", async ({ page }) => {
   await page.goto("/admin/vendors");
-  await page.getByRole("button", { name: "Approve preview" }).click();
-  await expect(page.getByRole("status")).toContainText("updated locally");
+  await expect(page.locator("main")).toContainText("•••• 4321");
+  await page.getByRole("button", { name: "Review Egbe Soup Corner" }).click();
+  await page.getByLabel("Note").fill("Kitchen visit passed");
+  await page.getByRole("button", { name: "Save decision" }).click();
+  await expect(page.getByRole("dialog").getByRole("alert")).toContainText("Nothing was saved");
 
   await page.goto("/admin/disputes");
-  await page.getByRole("button", { name: "Resolve preview" }).click();
-  await expect(page.getByRole("status")).toContainText(/resolved locally; no refund was issued/i);
+  await page.getByRole("button", { name: "Resolve case from Teni Adebayo" }).click();
+  await page.getByLabel("Partial refund").check();
+  await page.getByLabel("Refund amount (₦)").fill("1500");
+  await page.getByLabel("Resolution note").fill("Leaking container");
+  await page.getByRole("button", { name: "Resolve and refund" }).click();
+  await expect(page.getByRole("dialog").getByRole("alert")).toContainText("Nothing was saved");
+
+  await page.goto("/admin/moderation?vendor=vendor-amaka");
+  await page.getByRole("button", { name: "Hide review by Kunle O." }).click();
+  await page.getByLabel("Reason").fill("Abusive language");
+  await page.getByRole("button", { name: "Hide review" }).click();
+  await expect(page.getByRole("dialog").getByRole("alert")).toContainText("Nothing was saved");
 
   await page.goto("/admin/finance");
   await expect(page.locator("main")).toContainText(/no settlement, refund, or payout transfer is connected/i);
+  await expect(page.getByRole("button", { name: /Create draft batch: not available yet/ })).toBeDisabled();
 });
 
 test("admin settings and mobile navigation are accessible", async ({ page, isMobile }) => {

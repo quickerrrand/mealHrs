@@ -15,11 +15,14 @@ export function Providers({
   initialAreaId,
   initialAreas,
   initialIsVendorCustomerView = false,
+  live = false,
 }: {
   children: ReactNode;
   initialAreaId: AreaId;
   initialAreas: readonly ActiveArea[];
   initialIsVendorCustomerView?: boolean;
+  /** HTTP API mode: saves and follows persist through the API. */
+  live?: boolean;
 }) {
   const [queryClient] = useState(
     () =>
@@ -42,7 +45,7 @@ export function Providers({
         initialAreas={initialAreas}
         initialIsVendorCustomerView={initialIsVendorCustomerView}
       >
-        <CustomerActivityProvider>
+        <CustomerActivityProvider live={live}>
           {children}
         </CustomerActivityProvider>
       </CustomerContextProvider>

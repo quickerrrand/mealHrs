@@ -5,28 +5,22 @@ import {
   formatMoney,
   ngn,
   type AdminCustomerRecord,
-  type AdminDispute,
-  type AdminDisputeResolution,
   type AdminModerationItem,
   type AdminOrderReview,
-  type AdminVendorReview,
 } from "@mealhrs/domain";
 import {
   Check,
   Clock,
   Eye,
-  FileCheck,
   FileWarning,
   MapPin,
   MessageSquare,
-  Pause,
   Search,
   ShieldCheck,
   Undo2,
   UserCheck,
   UserRound,
   UserX,
-  X,
 } from "lucide-react";
 import Image from "next/image";
 import { useId, useMemo, useState, type FormEvent } from "react";
@@ -35,271 +29,44 @@ import { Notice } from "@/components/ui/notice";
 import { Status } from "@/components/ui/status";
 import { useAdminActivity } from "@/lib/admin-activity-context";
 import type { ActionResult } from "../actions";
+import { ActionNotice, type ActionFailure, type ActionResult as OperatorResult } from "@/components/action-feedback";
 import { AdminDialog } from "../admin-dialog";
 import { formatMoneyOrNA } from "@/lib/format-or-na";
-import { maskAccountNumber, nairaToKobo } from "../admin-format";
+import { nairaToKobo } from "../admin-format";
 import styles from "./admin-operations.module.css";
-
-/* -------------------------------------------------------------------------- */
-/* 1. VENDOR REVIEW VIEW                                                      */
-/* -------------------------------------------------------------------------- */
-
-export function VendorReviewView({ vendors: initialVendors }: Readonly<{ vendors: readonly AdminVendorReview[] }>) {
-  const { vendors, approveVendor, pauseVendor, rejectVendor } = useAdminActivity();
-  const [selectedVendor, setSelectedVendor] = useState<AdminVendorReview | null>(null);
-  const [rejectingVendor, setRejectingVendor] = useState<AdminVendorReview | null>(null);
-  const [rejectionReason, setRejectionReason] = useState("CAC registration certificate requires clearer copy");
-  const [feedback, setFeedback] = useState("");
-
-  const activeList = vendors.length > 0 ? vendors : initialVendors;
-
-  return (
-    <Page
-      title="Vendor reviews"
-      eyebrow="Trust and compliance"
-      description="Inspect kitchen business registration, hygiene certifications, and physical kitchen setup before granting marketplace storefront visibility."
-    >
-      <Queue>
-        {activeList.map((item) => {
-          const { reviewNote, status, submittedAt, vendor, compliance, rejectionReason: savedReason } = item;
-          return (
-            <article className={styles.row} key={vendor.id}>
-              <div>
-                <div className={styles.rowMeta}>
-                  <Status tone={status === "approved" ? "success" : status === "pending_review" ? "warning" : "neutral"}>
-                    {status.replaceAll("_", " ")}
-                  </Status>
-                  <span>Submitted {submittedAt}</span>
-                  {compliance ? (
-                    <span style={{ color: "var(--color-green-700)", fontWeight: 500 }}>
-                      <FileCheck size={13} style={{ display: "inline", verticalAlign: "middle", marginRight: 3 }} />
-                      CAC: {compliance.cacNumber ?? "Not provided"}
-                    </span>
-                  ) : null}
-                </div>
-                <h2>{vendor.name}</h2>
-                <p>
-                  {vendor.category} · {vendor.publicArea} · {reviewNote}
-                </p>
-                {savedReason ? (
-                  <p style={{ marginTop: 4, color: "#b91c1c", fontSize: "0.68rem" }}>
-                    Reason noted: {savedReason}
-                  </p>
-                ) : null}
-              </div>
-
-              <div className={styles.actions}>
-                <Button size="sm" variant="secondary" onClick={() => setSelectedVendor(item)}>
-                  <Eye size={15} />
-                  Inspect compliance
-                </Button>
-
-                {status === "pending_review" ? (
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      approveVendor(vendor.id);
-                      setFeedback(`${vendor.name} approval updated locally (preview) — not saved or published.`);
-                    }}
-                  >
-                    <Check size={15} />
-                    Approve preview
-                  </Button>
-                ) : null}
-
-                {status === "paused" ? (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      approveVendor(vendor.id);
-                      setFeedback(`${vendor.name} unpause updated locally (preview) — not saved.`);
-                    }}
-                  >
-                    <Check size={15} />
-                    Unpause preview
-                  </Button>
-                ) : null}
-
-                {status === "approved" ? (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      pauseVendor(vendor.id, "Paused by administrator review");
-                      setFeedback(`${vendor.name} pause updated locally (preview) — not saved.`);
-                    }}
-                  >
-                    <Pause size={15} />
-                    Pause preview
-                  </Button>
-                ) : null}
-
-                {status !== "paused" ? (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => setRejectingVendor(item)}
-                  >
-                    <X size={15} />
-                    Request changes (preview)
-                  </Button>
-                ) : null}
-              </div>
-            </article>
-          );
-        })}
-      </Queue>
-
-      {/* Compliance Inspection Drawer / Modal */}
-      {selectedVendor ? (
-        <AdminDialog
-          open
-          title={`Compliance Dossier: ${selectedVendor.vendor.name}`}
-          onClose={() => setSelectedVendor(null)}
-        >
-          <div style={{ display: "grid", gap: 14 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-              <div style={{ width: 64, height: 64, borderRadius: 12, overflow: "hidden", position: "relative", background: "#f3f4f6" }}>
-                <Image
-                  src={selectedVendor.vendor.avatarUrl || "/assets/hero-jollof.png"}
-                  alt={selectedVendor.vendor.name}
-                  fill
-                  style={{ objectFit: "cover" }}
-                />
-              </div>
-              <div>
-                <h3 style={{ margin: "0 0 4px", fontSize: "1.05rem" }}>{selectedVendor.vendor.name}</h3>
-                <span style={{ fontSize: "0.75rem", color: "var(--color-muted)" }}>
-                  {selectedVendor.vendor.category} · {selectedVendor.vendor.publicArea}
-                </span>
-                <div style={{ marginTop: 4 }}>
-                  <Status tone={selectedVendor.status === "approved" ? "success" : "warning"}>
-                    {selectedVendor.status.replace("_", " ")}
-                  </Status>
-                </div>
-              </div>
-            </div>
-
-            <section style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, padding: 12, background: "#f9faf8", borderRadius: 10, fontSize: "0.74rem" }}>
-              <div>
-                <span style={{ color: "var(--color-muted)", display: "block" }}>CAC Business Registration</span>
-                <strong>{selectedVendor.compliance?.cacNumber ?? "Not provided"}</strong>
-              </div>
-              <div>
-                <span style={{ color: "var(--color-muted)", display: "block" }}>Lagos State Food Safety Cert</span>
-                <strong>{selectedVendor.compliance?.hygieneCertNumber ?? "Not provided"}</strong>
-              </div>
-              <div>
-                <span style={{ color: "var(--color-muted)", display: "block" }}>Physical Prep Address</span>
-                <strong>{selectedVendor.compliance?.kitchenAddress ?? "Not provided"}</strong>
-              </div>
-              <div>
-                <span style={{ color: "var(--color-muted)", display: "block" }}>Manager Contact Line</span>
-                <strong>{selectedVendor.compliance?.managerPhone ?? "Not provided"}</strong>
-              </div>
-            </section>
-
-            <section style={{ padding: 12, border: "1px solid var(--color-line)", borderRadius: 10, fontSize: "0.74rem" }}>
-              <strong style={{ display: "block", marginBottom: 6 }}>Payout bank account (as submitted, not verified)</strong>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, color: "var(--color-ink)" }}>
-                <div>Bank: <strong>{selectedVendor.compliance?.bankName ?? "Not provided"}</strong></div>
-                <div>Account: <strong>{maskAccountNumber(selectedVendor.compliance?.accountNumber)}</strong></div>
-                <div style={{ gridColumn: "1/-1" }}>Account Name: <strong>{selectedVendor.compliance?.accountName ?? "Not provided"}</strong></div>
-              </div>
-            </section>
-
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 8 }}>
-              <Button variant="secondary" onClick={() => setSelectedVendor(null)}>Close</Button>
-              {selectedVendor.status !== "approved" ? (
-                <Button
-                  onClick={() => {
-                    approveVendor(selectedVendor.vendor.id);
-                    setSelectedVendor(null);
-                    setFeedback(`${selectedVendor.vendor.name} approval updated locally (preview) — not saved or published.`);
-                  }}
-                >
-                  <Check size={16} />
-                  Approve preview
-                </Button>
-              ) : null}
-            </div>
-          </div>
-        </AdminDialog>
-      ) : null}
-
-      {/* Decline / Request Changes Modal */}
-      {rejectingVendor ? (
-        <AdminDialog
-          open
-          title={`Request Compliance Changes: ${rejectingVendor.vendor.name}`}
-          onClose={() => setRejectingVendor(null)}
-        >
-          <div style={{ display: "grid", gap: 14 }}>
-            <p style={{ fontSize: "0.78rem", color: "var(--color-muted)", margin: 0 }}>
-              Select the compliance item that requires correction before this kitchen can be published to customers:
-            </p>
-
-            <div style={{ display: "grid", gap: 8 }}>
-              {[
-                "CAC registration certificate requires clearer copy",
-                "Lagos State Hygiene certificate has expired or requires renewal",
-                "Residential kitchen location unverified by Lagos Health Officers",
-                "Settlement bank account name does not match CAC business entity",
-              ].map((reason) => (
-                <label
-                  key={reason}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 10,
-                    padding: "9px 12px",
-                    border: `1px solid ${rejectionReason === reason ? "var(--color-green-700)" : "var(--color-line)"}`,
-                    borderRadius: 8,
-                    background: rejectionReason === reason ? "var(--color-green-050)" : "#fff",
-                    fontSize: "0.75rem",
-                    cursor: "pointer",
-                  }}
-                >
-                  <input
-                    type="radio"
-                    name="rejection-reason"
-                    checked={rejectionReason === reason}
-                    onChange={() => setRejectionReason(reason)}
-                  />
-                  <span>{reason}</span>
-                </label>
-              ))}
-            </div>
-
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 10 }}>
-              <Button variant="secondary" onClick={() => setRejectingVendor(null)}>Cancel</Button>
-              <Button
-                variant="primary"
-                onClick={() => {
-                  rejectVendor(rejectingVendor.vendor.id, rejectionReason);
-                  setRejectingVendor(null);
-                  setFeedback(`Change request for ${rejectingVendor.vendor.name} updated locally (preview) — not saved and not sent.`);
-                }}
-              >
-                Record change request (preview)
-              </Button>
-            </div>
-          </div>
-        </AdminDialog>
-      ) : null}
-
-      <Feedback text={feedback} />
-    </Page>
-  );
-}
 
 /* -------------------------------------------------------------------------- */
 /* 2. CUSTOMER REVIEW VIEW                                                    */
 /* -------------------------------------------------------------------------- */
 
-export function CustomerReviewView({ customers: initialCustomers }: Readonly<{ customers: readonly AdminCustomerRecord[] }>) {
+export type UserStatusAction = (
+  userId: string,
+  input: Readonly<{ status: "active" | "restricted"; reason: string }>,
+) => Promise<OperatorResult<Readonly<{ id: string; status: "active" | "restricted" }>>>;
+
+/** With `onSetStatus` (HTTP mode) restrict/restore are saved by the API (restricting signs the user out everywhere). */
+export function CustomerReviewView({
+  customers: initialCustomers,
+  onSetStatus,
+}: Readonly<{ customers: readonly AdminCustomerRecord[]; onSetStatus?: UserStatusAction }>) {
   const { customers, toggleCustomerRestriction } = useAdminActivity();
+  const [statusFailure, setStatusFailure] = useState<ActionFailure | null>(null);
+  const [statusPending, setStatusPending] = useState(false);
+  const changeStatus = async (customer: AdminCustomerRecord, status: "active" | "restricted", reason: string) => {
+    if (!onSetStatus) {
+      toggleCustomerRestriction(customer.id, status === "restricted" ? reason : undefined);
+      setFeedback(`${customer.name}: ${status === "restricted" ? "restriction" : "restore"} updated locally (preview) — not saved.`);
+      return true;
+    }
+    setStatusPending(true);
+    const result = await onSetStatus(customer.id, { status, reason });
+    setStatusPending(false);
+    setStatusFailure(result.ok ? null : result);
+    if (!result.ok) return false;
+    toggleCustomerRestriction(customer.id, status === "restricted" ? reason : undefined); // mirror the saved status
+    setFeedback(status === "restricted" ? `${customer.name} is restricted and was signed out everywhere.` : `${customer.name} is active again.`);
+    return true;
+  };
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<"all" | "active" | "restricted">("all");
   const [selectedCustomer, setSelectedCustomer] = useState<AdminCustomerRecord | null>(null);
@@ -394,18 +161,12 @@ export function CustomerReviewView({ customers: initialCustomers }: Readonly<{ c
                     onClick={() => setRestrictingCustomer(customer)}
                   >
                     <UserX size={15} />
-                    Restrict preview
+                    {onSetStatus ? "Restrict account" : "Restrict preview"}
                   </Button>
                 ) : (
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      toggleCustomerRestriction(id);
-                      setFeedback(`${name}: restore updated locally (preview) — not saved.`);
-                    }}
-                  >
+                  <Button size="sm" disabled={statusPending} onClick={() => void changeStatus(customer, "active", "Restriction lifted by an admin")}>
                     <UserCheck size={15} />
-                    Restore preview
+                    {onSetStatus ? "Restore account" : "Restore preview"}
                   </Button>
                 )}
               </div>
@@ -515,23 +276,24 @@ export function CustomerReviewView({ customers: initialCustomers }: Readonly<{ c
               ))}
             </div>
 
+            <ActionNotice failure={statusFailure} />
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 10 }}>
               <Button variant="secondary" onClick={() => setRestrictingCustomer(null)}>Cancel</Button>
               <Button
-                variant="primary"
-                onClick={() => {
-                  toggleCustomerRestriction(restrictingCustomer.id, restrictionReason);
-                  setRestrictingCustomer(null);
-                  setFeedback(`${restrictingCustomer.name}: restriction updated locally (preview) — not saved.`);
+                variant={onSetStatus ? "danger" : "primary"}
+                disabled={statusPending}
+                onClick={async () => {
+                  if (await changeStatus(restrictingCustomer, "restricted", restrictionReason)) setRestrictingCustomer(null);
                 }}
               >
-                Record restriction (preview)
+                {onSetStatus ? "Restrict and sign out" : "Record restriction (preview)"}
               </Button>
             </div>
           </div>
         </AdminDialog>
       ) : null}
 
+      {restrictingCustomer ? null : <ActionNotice failure={statusFailure} />}
       <Feedback text={feedback} />
     </Page>
   );
@@ -800,181 +562,6 @@ export function OrderReviewView({
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/* 4. DISPUTES VIEW                                                           */
-/* -------------------------------------------------------------------------- */
-
-export function DisputesView({
-  disputes: initialDisputes,
-  onRefund,
-}: Readonly<{ disputes: readonly AdminDispute[]; onRefund: RefundAction }>) {
-  const { disputes, resolveDispute } = useAdminActivity();
-  const [selectedDispute, setSelectedDispute] = useState<AdminDispute | null>(null);
-  const [refunding, setRefunding] = useState<AdminDispute | null>(null);
-  const [resolutionType, setResolutionType] = useState<AdminDisputeResolution["resolutionType"]>("full_refund");
-  const [feedback, setFeedback] = useState("");
-
-  const activeList = disputes.length > 0 ? disputes : initialDisputes;
-
-  const resolveLocally = (dispute: AdminDispute, type: "voucher" | "dismissed") => {
-    resolveDispute(dispute.id, { resolutionType: type, deductionSource: "platform_goodwill", note: "Resolved locally (preview)" });
-    setFeedback(`Dispute ${dispute.id} resolved locally; no refund was issued and nothing was saved.`);
-  };
-
-  return (
-    <Page
-      title="Disputes & resolutions"
-      eyebrow="Customer trust"
-      description="Review customer complaints and evidence. Refunds are sent to the MealHrs API; other resolutions are local previews."
-    >
-      <Queue>
-        {activeList.map((dispute) => {
-          const { customerName, id, openedAt, orderId, status, topic, claimDetails, resolution } = dispute;
-          return (
-            <article className={styles.row} key={id}>
-              <div>
-                <div className={styles.rowMeta}>
-                  <Status tone={status === "resolved" ? "success" : "warning"}>
-                    {status.replaceAll("_", " ")}
-                  </Status>
-                  <span>Opened {openedAt}</span>
-                  <span>Order Ref: {orderId}</span>
-                </div>
-                <h2>{topic}</h2>
-                <p>
-                  Claim by {customerName} · {claimDetails ?? "No claim details provided."}
-                </p>
-                {resolution ? (
-                  <p style={{ marginTop: 4, color: "var(--color-green-700)", fontSize: "0.68rem" }}>
-                    Resolution: {resolution.resolutionType.replace("_", " ")}
-                    {resolution.note ? ` · ${resolution.note}` : ""}
-                  </p>
-                ) : null}
-              </div>
-
-              <div className={styles.actions}>
-                <Button size="sm" variant="secondary" onClick={() => setSelectedDispute(dispute)}>
-                  <Eye size={15} />
-                  Inspect claim & evidence
-                </Button>
-
-                {status !== "resolved" ? (
-                  <Button size="sm" variant="secondary" onClick={() => resolveLocally(dispute, "dismissed")}>
-                    <Check size={15} />
-                    Resolve preview
-                  </Button>
-                ) : null}
-              </div>
-            </article>
-          );
-        })}
-      </Queue>
-
-      {selectedDispute ? (
-        <AdminDialog open title={`Dispute Review: ${selectedDispute.topic}`} onClose={() => setSelectedDispute(null)}>
-          <div style={{ display: "grid", gap: 14 }}>
-            <div style={{ padding: 12, background: "#fef2f2", border: "1px solid #fee2e2", borderRadius: 10 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-                <strong style={{ fontSize: "0.78rem", color: "#991b1b" }}>Customer Claim: {selectedDispute.customerName}</strong>
-                <span style={{ fontSize: "0.68rem", color: "#b91c1c" }}>Order #{selectedDispute.orderId}</span>
-              </div>
-              <p style={{ margin: 0, fontSize: "0.74rem", color: "#7f1d1d" }}>
-                {selectedDispute.claimDetails ?? "No claim details provided."}
-              </p>
-            </div>
-
-            {selectedDispute.evidenceImageUrl ? (
-              <div>
-                <strong style={{ fontSize: "0.74rem", display: "block", marginBottom: 6 }}>Submitted Photographic Evidence</strong>
-                <div style={{ position: "relative", width: "100%", height: 160, borderRadius: 10, overflow: "hidden", background: "#f3f4f6" }}>
-                  <Image src={selectedDispute.evidenceImageUrl} alt="Customer evidence photo" fill style={{ objectFit: "cover" }} />
-                </div>
-              </div>
-            ) : (
-              <p style={{ margin: 0, fontSize: "0.74rem", color: "var(--color-muted)" }}>No photo evidence submitted.</p>
-            )}
-
-            {selectedDispute.status !== "resolved" ? (
-              <fieldset style={{ display: "grid", gap: 8, margin: 0, padding: 0, border: 0 }}>
-                <legend style={{ fontSize: "0.74rem", fontWeight: 600, marginBottom: 8 }}>Resolution</legend>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                  {resolutionOptions.map((res) => (
-                    <label
-                      key={res.id}
-                      style={{
-                        padding: "8px 10px",
-                        border: `1px solid ${resolutionType === res.id ? "var(--color-green-700)" : "var(--color-line)"}`,
-                        borderRadius: 8,
-                        background: resolutionType === res.id ? "var(--color-green-050)" : "#fff",
-                        cursor: "pointer",
-                      }}
-                    >
-                      <input
-                        type="radio"
-                        name="resolution-type"
-                        checked={resolutionType === res.id}
-                        onChange={() => setResolutionType(res.id)}
-                      />
-                      <strong style={{ display: "block", fontSize: "0.72rem", marginTop: 2 }}>{res.label}</strong>
-                      <span style={{ fontSize: "0.62rem", color: "var(--color-muted)" }}>{res.desc}</span>
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
-            ) : null}
-
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 10 }}>
-              <Button variant="secondary" onClick={() => setSelectedDispute(null)}>Close</Button>
-              {selectedDispute.status !== "resolved" ? (
-                <Button
-                  onClick={() => {
-                    if (resolutionType === "full_refund" || resolutionType === "partial_refund") {
-                      setRefunding(selectedDispute);
-                    } else {
-                      resolveLocally(selectedDispute, resolutionType);
-                    }
-                    setSelectedDispute(null);
-                  }}
-                >
-                  <Check size={16} />
-                  {resolutionType === "full_refund" || resolutionType === "partial_refund" ? "Continue to refund…" : "Resolve preview"}
-                </Button>
-              ) : null}
-            </div>
-          </div>
-        </AdminDialog>
-      ) : null}
-
-      {refunding ? (
-        <RefundDialog
-          orderId={refunding.orderId}
-          orderLabel={`Order #${refunding.orderId}`}
-          initialMode={resolutionType === "partial_refund" ? "partial" : "full"}
-          onRefund={onRefund}
-          onClose={() => setRefunding(null)}
-          onDone={(message) => {
-            resolveDispute(refunding.id, {
-              resolutionType: resolutionType === "partial_refund" ? "partial_refund" : "full_refund",
-              deductionSource: "platform_goodwill",
-              note: message,
-            });
-            setFeedback(message);
-          }}
-          onFailed={setFeedback}
-        />
-      ) : null}
-
-      <Feedback text={feedback} />
-    </Page>
-  );
-}
-
-const resolutionOptions: readonly Readonly<{ id: AdminDisputeResolution["resolutionType"]; label: string; desc: string }>[] = [
-  { id: "full_refund", label: "Full refund", desc: "Sent to the MealHrs API" },
-  { id: "partial_refund", label: "Partial refund", desc: "Sent to the MealHrs API" },
-  { id: "voucher", label: "Apology voucher (preview)", desc: "Not available yet; resolves locally" },
-  { id: "dismissed", label: "Dismiss claim (preview)", desc: "Resolves locally; not saved" },
-];
 
 /* -------------------------------------------------------------------------- */
 /* REFUND CONFIRMATION (POST /v1/admin/orders/:id/refund)                     */
@@ -1256,7 +843,7 @@ export function ModerationView({ items: initialItems }: Readonly<{ items: readon
 /* REUSABLE ADMIN UI PRIMITIVES                                               */
 /* -------------------------------------------------------------------------- */
 
-function Page({
+export function Page({
   children,
   description,
   eyebrow,
@@ -1274,11 +861,11 @@ function Page({
   );
 }
 
-function Queue({ children }: Readonly<{ children: React.ReactNode }>) {
+export function Queue({ children }: Readonly<{ children: React.ReactNode }>) {
   return <section className={styles.queue}>{children}</section>;
 }
 
-function Feedback({ text }: Readonly<{ text: string }>) {
+export function Feedback({ text }: Readonly<{ text: string }>) {
   if (!text) return null;
   return (
     <p className={styles.feedback} role="status">

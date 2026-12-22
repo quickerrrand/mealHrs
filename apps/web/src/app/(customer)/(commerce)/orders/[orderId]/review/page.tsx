@@ -1,7 +1,7 @@
 import { asOrderId } from "@mealhrs/domain";
 import { notFound } from "next/navigation";
 import { ReviewView } from "@/features/reviews/review-view";
-import { repositories } from "@/lib/repositories";
+import { repositories, usesHttpApi } from "@/lib/repositories";
 import { requireRole } from "@/lib/session";
 
 export default async function ReviewPage({ params }: { params: Promise<{ orderId: string }> }) {
@@ -13,5 +13,5 @@ export default async function ReviewPage({ params }: { params: Promise<{ orderId
     throw new Error(result.error.message);
   }
   if (result.data.paymentStatus !== "paid" || result.data.fulfillmentStatus !== "delivered") notFound();
-  return <ReviewView order={result.data} />;
+  return <ReviewView order={result.data} previewMode={!usesHttpApi} />;
 }

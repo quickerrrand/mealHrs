@@ -19,3 +19,10 @@ export function textOrNA(value: string | null | undefined): string {
 export function formatRating(rating: Vendor["rating"]): string {
   return rating === null ? "New" : rating.toFixed(1);
 }
+
+export const NO_RATINGS = "No ratings yet";
+
+/** Review header: "No ratings yet" until a visible review exists; never a fake 0. */
+export function formatReviewSummary(average: number | null, count: number): string {
+  return average === null || count === 0 ? NO_RATINGS : `${formatRating(average)} ★ · ${count} ${count === 1 ? "review" : "reviews"}`;
+}

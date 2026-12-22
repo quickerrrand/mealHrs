@@ -12,10 +12,11 @@ export default async function VendorPage({ params }: Readonly<{ params: Promise<
     throw new Error(vendorResult.error.message);
   }
   const vendor = vendorResult.data;
-  const [menuResult, dropsResult, eligibility] = await Promise.all([
+  const [menuResult, dropsResult, eligibility, reviewsResult] = await Promise.all([
     repositories.catalog.getVendorMenu(vendor.id),
     repositories.catalog.getVendorMealDrops(vendor.id),
     repositories.delivery.checkEligibility({ vendorId: vendor.id, areaId: activeAreaId }),
+    repositories.customer.getVendorReviews(vendor.id),
   ]);
   if (!eligibility.ok) throw new Error(eligibility.error.message);
   if (!menuResult.ok) throw new Error(menuResult.error.message);
@@ -31,6 +32,8 @@ export default async function VendorPage({ params }: Readonly<{ params: Promise<
       initialDrops={dropsResult.data}
       now={now}
       location={location}
+      // A failed reviews read shows a notice in the Reviews tab instead of failing the storefront.
+      reviews={reviewsResult.ok ? reviewsResult.data : null}
     />
   );
 }

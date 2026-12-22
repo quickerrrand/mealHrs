@@ -172,3 +172,55 @@ test("expired drops and order receipts expose truthful totals", async ({ page })
   await page.goto("/orders/confirmation/order-mh-20481");
   await expect(page.getByText("₦4,950")).toBeVisible();
 });
+
+test("pages carry a per-request script nonce CSP without 'unsafe-inline' scripts", async ({ page }) => {
+  const violations: string[] = [];
+  page.on("console", (message) => {
+    if (/Content Security Policy/i.test(message.text())) violations.push(message.text());
+  });
+  const first = await page.goto("/discover");
+  const csp = first?.headers()["content-security-policy"] ?? "";
+  const scriptSrc = csp.split("; ").find((directive) => directive.startsWith("script-src")) ?? "";
+  expect(scriptSrc).toMatch(/'nonce-[^']+' 'strict-dynamic'/);
+  expect(scriptSrc).not.toContain("'unsafe-inline'");
+  const second = await page.goto("/discover");
+  expect(second?.headers()["content-security-policy"]).not.toBe(csp);
+  // Hydrated interaction proves Next's nonced scripts ran.
+  await page.getByRole("button", { name: "Change delivery area, currently Ikotun" }).first().click();
+  await expect(page.getByRole("button", { name: "Close location" })).toBeVisible();
+  expect(violations).toEqual([]);
+});
+
+test("preview reviews, support cases and notifications never fake a saved write", async ({ page }) => {
+  await page.goto("/k/amakas-kitchen");
+  await page.getByRole("tab", { name: "Reviews" }).click();
+  await expect(page.getByRole("tabpanel")).toContainText("4.8 ★ · 86 reviews");
+  await expect(page.getByRole("tabpanel")).toContainText("Chinedu O.");
+
+  await page.goto("/orders/order-mh-19733/review");
+  await page.getByRole("button", { name: "5 stars" }).click();
+  await page.getByRole("button", { name: "Publish review" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Nothing was saved" })).toBeVisible();
+  await expect(page.getByText("Review published.")).toHaveCount(0);
+
+  await page.goto("/support");
+  await expect(page.getByRole("list", { name: "Your support cases" })).toContainText("Order MH-19733");
+  await page.goto("/orders/order-mh-19733");
+  await page.getByRole("link", { name: "Report an order issue" }).click();
+  await expect(page).toHaveURL(/\/support\/disputes\/new\?orderId=order-mh-19733/);
+  await expect(page.getByRole("combobox", { name: "Order (optional)" })).toHaveValue("order-mh-19733");
+  await page.getByRole("textbox", { name: /Tell us what happened/ }).fill("One drink was missing from the bag.");
+  await page.getByRole("button", { name: "Submit support case" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Nothing was saved" })).toBeVisible();
+  await expect(page.getByText("Support case submitted.")).toHaveCount(0);
+
+  await page.goto("/notifications");
+  await expect(page.getByRole("list", { name: "Notifications" })).toContainText("Preview: Amaka's Kitchen is preparing MH-20481");
+  await page.getByRole("button", { name: /Mark ".*" as read/ }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Nothing was saved" })).toBeVisible();
+
+  await page.goto("/profile/settings");
+  await page.getByRole("button", { name: "Save profile" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Nothing was saved" })).toBeVisible();
+  await expect(page.getByText("Profile saved.")).toHaveCount(0);
+});

@@ -2,7 +2,8 @@
 
 import type { CustomerAddress } from "@mealhrs/domain";
 import { asAddressId, asAreaId } from "@mealhrs/domain";
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { getSocialStateAction, setPostSavedAction, setVendorFollowedAction } from "@/features/saved/actions";
 import type { VendorOrderStage } from "@/features/vendor/operations/vendor-order-helpers";
 
 export type CustomerReviewRecord = Readonly<{
@@ -39,6 +40,14 @@ export type CustomerActivityContextValue = Readonly<{
   followedVendorIds: readonly string[];
   toggleFollowVendor: (vendorId: string) => void;
   isVendorFollowed: (vendorId: string) => boolean;
+
+  /** HTTP mode: post saves and follows come from and go to the API; mock mode keeps them on this device. */
+  live: boolean;
+  /** False until the API state has loaded (always true in mock mode). */
+  socialReady: boolean;
+  /** Last failed save/follow, shown with a Notice; never applied as if it worked. */
+  socialError: string;
+  clearSocialError: () => void;
 
   // Addresses
   addresses: readonly CustomerAddress[];
@@ -131,6 +140,11 @@ const emptyContext: CustomerActivityContextValue = {
   toggleFollowVendor: () => undefined,
   isVendorFollowed: () => false,
 
+  live: false,
+  socialReady: true,
+  socialError: "",
+  clearSocialError: () => undefined,
+
   addresses: defaultAddresses,
   saveAddress: () => undefined,
   setDefaultAddress: () => undefined,
@@ -161,17 +175,58 @@ export function CustomerActivityProvider({
   initialFollowedVendorIds = ["vendor-amaka"],
   initialSavedMealIds = ["dish-jollof-plate", "offer-jollof-reg"],
   initialSavedPostIds = ["post-jollof-prep"],
+  live = false,
 }: Readonly<{
   children: ReactNode;
   initialAddresses?: readonly CustomerAddress[];
   initialFollowedVendorIds?: readonly string[];
   initialSavedMealIds?: readonly string[];
   initialSavedPostIds?: readonly string[];
+  live?: boolean;
 }>) {
   const [savedMealIds, setSavedMealIds] = useState<readonly string[]>(initialSavedMealIds);
-  const [savedPostIds, setSavedPostIds] = useState<readonly string[]>(initialSavedPostIds);
+  const [savedPostIds, setSavedPostIds] = useState<readonly string[]>(live ? [] : initialSavedPostIds);
   const [savedVendorIds, setSavedVendorIds] = useState<readonly string[]>(initialFollowedVendorIds);
-  const [followedVendorIds, setFollowedVendorIds] = useState<readonly string[]>(initialFollowedVendorIds);
+  const [followedVendorIds, setFollowedVendorIds] = useState<readonly string[]>(live ? [] : initialFollowedVendorIds);
+  const [socialReady, setSocialReady] = useState(!live);
+  const [socialError, setSocialError] = useState("");
+  const clearSocialError = useCallback(() => setSocialError(""), []);
+
+  useEffect(() => {
+    if (!live) return;
+    let cancelled = false;
+    getSocialStateAction()
+      .then((result) => {
+        if (cancelled) return;
+        if (!result.ok) return setSocialError(result.message);
+        setSavedPostIds(result.data.savedPostIds);
+        setFollowedVendorIds(result.data.followedVendorIds);
+        setSocialReady(true);
+      })
+      .catch(() => !cancelled && setSocialError("We couldn't load your saved posts and follows."));
+    return () => {
+      cancelled = true;
+    };
+  }, [live]);
+
+  /** Applies the change only after the API confirms it. */
+  const persistToggle = useCallback(
+    (
+      id: string,
+      next: boolean,
+      save: (id: string, next: boolean) => Promise<Readonly<{ ok: true } | { ok: false; message: string }>>,
+      apply: (update: (curr: readonly string[]) => readonly string[]) => void,
+    ) => {
+      setSocialError("");
+      save(id, next)
+        .then((result) => {
+          if (!result.ok) return setSocialError(result.message);
+          apply((curr) => (next ? (curr.includes(id) ? curr : [...curr, id]) : curr.filter((item) => item !== id)));
+        })
+        .catch(() => setSocialError("We couldn't reach MealHrs. Check your connection and try again."));
+    },
+    [],
+  );
   const [addresses, setAddresses] = useState<readonly CustomerAddress[]>(initialAddresses);
   const [orderStages, setOrderStages] = useState<Record<string, VendorOrderStage>>({
     "order-mh-20481": "preparing",
@@ -197,8 +252,9 @@ export function CustomerActivityProvider({
   }, []);
 
   const toggleSavePost = useCallback((id: string) => {
+    if (live) return persistToggle(id, !savedPostIds.includes(id), setPostSavedAction, setSavedPostIds);
     setSavedPostIds((curr) => (curr.includes(id) ? curr.filter((item) => item !== id) : [...curr, id]));
-  }, []);
+  }, [live, persistToggle, savedPostIds]);
 
   const toggleSaveVendor = useCallback((id: string) => {
     setSavedVendorIds((curr) => (curr.includes(id) ? curr.filter((item) => item !== id) : [...curr, id]));
@@ -209,10 +265,11 @@ export function CustomerActivityProvider({
   const isVendorSaved = useCallback((id: string) => savedVendorIds.includes(id), [savedVendorIds]);
 
   const toggleFollowVendor = useCallback((vendorId: string) => {
+    if (live) return persistToggle(vendorId, !followedVendorIds.includes(vendorId), setVendorFollowedAction, setFollowedVendorIds);
     setFollowedVendorIds((curr) =>
       curr.includes(vendorId) ? curr.filter((id) => id !== vendorId) : [...curr, vendorId],
     );
-  }, []);
+  }, [followedVendorIds, live, persistToggle]);
 
   const isVendorFollowed = useCallback(
     (vendorId: string) => followedVendorIds.includes(vendorId),
@@ -296,6 +353,11 @@ export function CustomerActivityProvider({
       toggleFollowVendor,
       isVendorFollowed,
 
+      live,
+      socialReady,
+      socialError,
+      clearSocialError,
+
       addresses,
       saveAddress,
       setDefaultAddress,
@@ -331,6 +393,11 @@ export function CustomerActivityProvider({
       followedVendorIds,
       toggleFollowVendor,
       isVendorFollowed,
+
+      live,
+      socialReady,
+      socialError,
+      clearSocialError,
 
       addresses,
       saveAddress,

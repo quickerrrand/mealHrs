@@ -3,6 +3,8 @@ import { asOrderId, ngn, type AreaId, type CartItem, type DishId, type MealDropI
 import { addresses, areas, dishes, mealDrops, offers, orders, posts, profile, vendors } from "./data";
 import { vendorDashboard } from "./vendor-dashboard";
 import { adminDashboard } from "./admin-dashboard";
+import { operatorAdminMocks, operatorVendorMocks } from "./operator";
+import { customerMocks } from "./customer"; // Phase 4 customer (web end-user agent)
 
 const notFound = (label: string) => fail({ code: "not_found", message: `${label} was not found.`, retryable: false });
 
@@ -293,6 +295,7 @@ export const mockRepositories: AppRepositories = {
     async transitionOrder() {
       return fail({ code: "unavailable", message: previewOnly("Order updates"), retryable: false });
     },
+    ...operatorVendorMocks, // Phase 4 operator (web operator agent)
   },
   admin: {
     async getDashboard() {
@@ -304,5 +307,7 @@ export const mockRepositories: AppRepositories = {
     async refundOrder() {
       return fail({ code: "unavailable", message: previewOnly("Refunds"), retryable: false });
     },
+    ...operatorAdminMocks, // Phase 4 operator (web operator agent)
   },
+  customer: customerMocks, // Phase 4 customer (web end-user agent)
 };

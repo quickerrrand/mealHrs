@@ -6,7 +6,7 @@ import type { Metadata, Viewport } from "next";
 import { cookies } from "next/headers";
 import type { ReactNode } from "react";
 import { Providers } from "@/lib/providers";
-import { repositories } from "@/lib/repositories";
+import { repositories, usesHttpApi } from "@/lib/repositories";
 import { getActiveAreaId } from "@/lib/active-area";
 
 export const metadata: Metadata = {
@@ -36,6 +36,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
           initialAreaId={initialAreaId}
           initialAreas={initialAreas}
           initialIsVendorCustomerView={initialIsVendorCustomerView}
+          live={usesHttpApi}
         >
           {children}
         </Providers>

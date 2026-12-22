@@ -13,3 +13,12 @@ export async function loadVendorDashboard() {
   if (!result.ok) throw new Error(result.error.message);
   return result.data;
 }
+
+// Phase 4: the kitchen's own catalog (GET /v1/vendor/catalog), shared by the menu, drops, delivery and storefront pages.
+export const getVendorCatalog = cache(() => repositories.vendor.getCatalog());
+
+export async function loadVendorCatalog() {
+  const result = await getVendorCatalog();
+  if (!result.ok) throw new Error(result.error.message);
+  return result.data;
+}

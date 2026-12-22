@@ -1,6 +1,6 @@
 "use client";
 
-import type { MealListing } from "@mealhrs/contracts";
+import type { FeedItem, MealListing } from "@mealhrs/contracts";
 import type { Vendor } from "@mealhrs/domain";
 import { Sparkles, Store, UtensilsCrossed } from "lucide-react";
 import Link from "next/link";
@@ -14,18 +14,23 @@ import { SegmentedTabs, type TabItem } from "../discovery/segmented-tabs";
 import styles from "../discovery/discovery.module.css";
 import { useCustomerActivity } from "@/lib/customer-activity-context";
 import { formatRating } from "@/lib/format-or-na";
+import { SocialErrorNotice } from "./social-error-notice";
 
 export function SavedContent({
   allMeals = [],
   allVendors = [],
+  savedPosts = [],
   tabs: fallbackTabs,
 }: Readonly<{
   allMeals?: readonly MealListing[];
   allVendors?: readonly Vendor[];
+  /** GET /v1/discovery/saved-posts (fixtures in mock mode). */
+  savedPosts?: readonly FeedItem[];
   tabs?: readonly TabItem[];
 }>) {
-  const { isMealSaved, isVendorSaved, toggleSaveVendor } =
+  const { isMealSaved, isVendorSaved, toggleSaveVendor, isPostSaved, toggleSavePost, socialReady } =
     useCustomerActivity();
+  const visiblePosts = savedPosts.filter(({ post }) => !socialReady || isPostSaved(post.id));
 
   const savedMeals = useMemo(
     () => allMeals.filter((m) => isMealSaved(m.dish.id) || isMealSaved(m.offer.id)),
@@ -69,8 +74,26 @@ export function SavedContent({
     },
     {
       id: "posts",
-      label: "Food stories",
-      panel: (
+      label: `Food stories (${visiblePosts.length})`,
+      panel: visiblePosts.length > 0 ? (
+        <div className={styles.resultList}>
+          <SocialErrorNotice />
+          {visiblePosts.map(({ post, vendor }) => (
+            <div key={post.id} style={{ display: "grid", gridTemplateColumns: "1fr auto", alignItems: "center", gap: 12 }}>
+              <ResultRow
+                href={`/k/${vendor.slug}`}
+                imageUrl={post.media.kind === "carousel" ? (post.media.items[0]?.src ?? vendor.coverUrl) : post.media.kind === "video" ? (post.media.poster ?? vendor.coverUrl) : post.media.src}
+                imageAlt={post.media.kind === "carousel" ? (post.media.items[0]?.alt ?? vendor.name) : post.media.alt}
+                title={vendor.name}
+                description={post.caption}
+              />
+              <Button size="sm" variant="ghost" onClick={() => toggleSavePost(post.id)} aria-label={`Remove ${vendor.name} story from saved`}>
+                Saved ✓
+              </Button>
+            </div>
+          ))}
+        </div>
+      ) : (
         <EmptyState
           icon={<Sparkles />}
           title="Your saved food stories live here"

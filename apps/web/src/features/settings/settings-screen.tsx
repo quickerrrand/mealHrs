@@ -2,6 +2,7 @@
 
 import * as Dialog from "@radix-ui/react-dialog";
 import type { AuthUser } from "@mealhrs/contracts";
+import type { CustomerProfile } from "@mealhrs/domain";
 import { ChevronRight } from "lucide-react";
 import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
@@ -9,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { signOutAction } from "@/features/auth/actions";
 import styles from "@/features/account/account.module.css";
 import { readMotionPreference, setMotionPreference, subscribeMotionPreference } from "./motion-preference";
+import { ProfileForm } from "./profile-form";
 
 function PreferenceSwitch({ checked, disabled = false, id, label, onChange }: Readonly<{ checked: boolean; disabled?: boolean; id: string; label: string; onChange?: () => void }>) {
   return (
@@ -25,7 +27,7 @@ function UnavailableRow({ title, detail, danger = false }: Readonly<{ title: str
   return <button className={`${styles.settingRow} ${danger ? styles.danger : ""}`} type="button" disabled aria-disabled="true"><div><strong>{title}</strong><small>{detail} · Not available yet</small></div><ChevronRight aria-hidden="true" size={17} /></button>;
 }
 
-export function SettingsScreen({ user, previewMode = false }: Readonly<{ user: AuthUser; previewMode?: boolean }>) {
+export function SettingsScreen({ user, profile, previewMode = false }: Readonly<{ user: AuthUser; profile: CustomerProfile | null; previewMode?: boolean }>) {
   const reduceMotion = useSyncExternalStore(subscribeMotionPreference, readMotionPreference, () => false);
   const [message, setMessage] = useState("");
 
@@ -43,9 +45,9 @@ export function SettingsScreen({ user, previewMode = false }: Readonly<{ user: A
       <div className="stack-lg">
         <section className={`surface-section ${styles.settingsGroup}`} aria-labelledby="profile-settings-title">
           <h2 id="profile-settings-title">Profile and security</h2>
-          <div className={styles.settingRow}><div><strong>Name</strong><small>{user.name || "Not set"}</small></div><Button size="sm" variant="secondary" disabled>Edit</Button></div>
+          <ProfileForm initialName={user.name} initialEmail={profile?.email ?? null} previewMode={previewMode} />
           <div className={styles.settingRow}><div><strong>Sign-in phone</strong><small>{user.phone ?? (previewMode ? "Preview account · no phone on file" : "Not set")}</small></div><Button size="sm" variant="secondary" disabled>Change</Button></div>
-          <p className={styles.small}>Editing your name or phone is not available yet.</p>
+          <p className={styles.small}>Changing your sign-in phone is not available yet.</p>
         </section>
         <section className={`surface-section ${styles.settingsGroup}`} aria-labelledby="notification-settings-title">
           <h2 id="notification-settings-title">Notifications</h2>

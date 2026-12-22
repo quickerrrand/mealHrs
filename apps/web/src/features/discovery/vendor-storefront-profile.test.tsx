@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import type { VendorReviewsResponse } from "@mealhrs/contracts";
 import { asAreaId, asVendorId, ngn, type Vendor } from "@mealhrs/domain";
 import { describe, expect, it } from "vitest";
 import { CustomerContextProvider } from "@/lib/customer-context";
@@ -29,7 +30,9 @@ const initialEligibility = {
   estimate: "35–50 min",
 };
 
-const renderProfile = () =>
+const noReviews: VendorReviewsResponse = { items: [], average: null, count: 0 };
+
+const renderProfile = (reviews: VendorReviewsResponse | null = noReviews) =>
   render(
     <CustomerContextProvider initialAreaId={asAreaId("area-ikotun")} initialAreas={[{ id: asAreaId("area-ikotun"), name: "Ikotun", state: "Lagos" }]}>
       <VendorStorefrontProfile
@@ -39,6 +42,7 @@ const renderProfile = () =>
         initialDrops={[]}
         now="2026-11-16T12:00:00+01:00"
         location="Ikotun"
+        reviews={reviews}
       />
     </CustomerContextProvider>,
   );
@@ -64,6 +68,23 @@ describe("VendorStorefrontProfile", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Reviews" }));
     expect(screen.queryByText(/Verified customer purchase/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Teni/)).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "No written reviews to show yet" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "No written reviews yet" })).toBeInTheDocument();
+    expect(screen.getByText("No ratings yet")).toBeInTheDocument();
+  });
+
+  it("lists API reviews with the server average", () => {
+    renderProfile({ items: [{ id: "r1", authorName: "Teni A.", rating: 4, comment: "Hot and tasty.", createdAt: "2026-11-14T14:30:00.000Z" }], average: 4, count: 1 });
+    fireEvent.click(screen.getByRole("tab", { name: "Reviews" }));
+    expect(screen.getByText("4.0 ★ · 1 review")).toBeInTheDocument();
+    expect(screen.getByText("Teni A.")).toBeInTheDocument();
+    expect(screen.getByLabelText("4 out of 5 stars")).toBeInTheDocument();
+    expect(screen.getByText("Hot and tasty.")).toBeInTheDocument();
+  });
+
+  it("says when reviews could not be loaded instead of showing none", () => {
+    renderProfile(null);
+    fireEvent.click(screen.getByRole("tab", { name: "Reviews" }));
+    expect(screen.getByText(/couldn.t load written reviews/)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "No written reviews yet" })).not.toBeInTheDocument();
   });
 });

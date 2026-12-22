@@ -24,7 +24,46 @@ import {
   quoteSchema,
   refundResponseSchema,
 } from "@mealhrs/contracts";
-import type { z } from "zod";
+import { z } from "zod";
+// Phase 4 operator (web operator agent) response schemas.
+import {
+  adminSupportCaseSchema,
+  myVendorApplicationResponseSchema,
+  notificationsResponseSchema,
+  operatingHoursSchema,
+  payoutBatchesResponseSchema,
+  payoutBatchResponseSchema,
+  payoutLinesResponseSchema,
+  supportCaseSchema,
+  vendorApplicationListResponseSchema,
+  vendorApplicationSchema,
+  vendorBalanceSchema,
+  vendorCatalogResponseSchema,
+  vendorDishSchema,
+  vendorMealDropSchema,
+  vendorReviewsResponseSchema,
+  vendorStorefrontSettingsSchema,
+  vendorZoneSchema,
+} from "@mealhrs/contracts";
+// EG-11 legacy read schemas and Phase 4 customer schemas (web end-user agent).
+import {
+  areaSummarySchema,
+  customerAddressSchema,
+  customerProfileSchema,
+  deliveryEligibilitySchema,
+  feedItemSchema,
+  feedPageSchema,
+  mealDropDetailSchema,
+  mealDropSchema,
+  mealListingSchema,
+  menuOfferSchema,
+  orderReadSchema,
+  publicReviewSchema,
+  searchResultsSchema,
+  vendorMenuSchema,
+  vendorSchema,
+  type CustomerRepository,
+} from "@mealhrs/contracts";
 import { SESSION_COOKIE } from "./session-cookie";
 
 /** Reads the httpOnly session cookie when running inside a Next request; undefined elsewhere (tests, scripts). */
@@ -48,6 +87,16 @@ async function readClientIp(): Promise<string | undefined> {
     return undefined;
   }
 }
+
+// Phase 4 operator (web operator agent): envelopes the contracts package does not name.
+const operatorSchemas = {
+  mealDropUpdate: z.object({ mealDrop: vendorMealDropSchema, refundedOrders: z.number().int().nonnegative() }),
+  zones: z.object({ zones: z.array(vendorZoneSchema) }),
+  application: z.object({ application: vendorApplicationSchema }),
+  adminCases: z.object({ items: z.array(adminSupportCaseSchema) }),
+  resolvedCase: z.object({ case: supportCaseSchema }),
+  userStatus: z.object({ id: z.string(), status: z.enum(["active", "restricted"]) }),
+};
 
 const errorCodeFor = (status: number): RepositoryError["code"] =>
   status === 404 ? "not_found" : status === 409 ? "conflict" : status === 503 ? "unavailable" : status >= 500 ? "unknown" : "invalid";
@@ -91,7 +140,7 @@ export function createHttpRepositories(
       }
 
       const body: unknown = res.status === 204 ? null : await res.json();
-      if (!schema) return ok(body as T); // shortcut: legacy read endpoints are not schema-validated yet (M-5); add schemas as they stabilise.
+      if (!schema) return ok(body as T); // shortcut: only the vendor/admin dashboard snapshots and 204 writes skip validation (EG-11); add schemas when those reads are replaced.
       const parsed = schema.safeParse(body);
       if (!parsed.success) {
         return fail({ code: "invalid", message: `Unexpected response shape from ${path}`, retryable: false });
@@ -112,73 +161,73 @@ export function createHttpRepositories(
       if (mode) params.set("mode", mode);
       if (areaId) params.set("areaId", areaId);
       if (cursor) params.set("cursor", cursor);
-      return fetchApi(`/v1/discovery/feed?${params.toString()}`);
+      return fetchApi(`/v1/discovery/feed?${params.toString()}`, { schema: feedPageSchema });
     },
 
     async search({ query, areaId }) {
       const params = new URLSearchParams();
       params.set("query", query);
       if (areaId) params.set("areaId", areaId);
-      return fetchApi(`/v1/discovery/search?${params.toString()}`);
+      return fetchApi(`/v1/discovery/search?${params.toString()}`, { schema: searchResultsSchema });
     },
 
     async getSavedPosts() {
-      return fetchApi(`/v1/discovery/saved-posts`);
+      return fetchApi(`/v1/discovery/saved-posts`, { schema: z.array(feedItemSchema) });
     },
 
     async getFollowedVendors() {
-      return fetchApi(`/v1/discovery/followed-vendors`);
+      return fetchApi(`/v1/discovery/followed-vendors`, { schema: z.array(vendorSchema) });
     },
   };
 
   const catalog: CatalogRepository = {
     async listMeals() {
-      return fetchApi(`/v1/catalog/meals`);
+      return fetchApi(`/v1/catalog/meals`, { schema: z.array(mealListingSchema) });
     },
 
     async getVendorBySlug(slug) {
-      return fetchApi(`/v1/catalog/vendors/${encodeURIComponent(slug)}`);
+      return fetchApi(`/v1/catalog/vendors/${encodeURIComponent(slug)}`, { schema: vendorSchema });
     },
 
     async getVendorMenu(vendorId) {
-      return fetchApi(`/v1/catalog/vendors/${encodeURIComponent(vendorId)}/menu`);
+      return fetchApi(`/v1/catalog/vendors/${encodeURIComponent(vendorId)}/menu`, { schema: vendorMenuSchema });
     },
 
     async getVendorMealDrops(vendorId) {
-      return fetchApi(`/v1/catalog/vendors/${encodeURIComponent(vendorId)}/meal-drops`);
+      return fetchApi(`/v1/catalog/vendors/${encodeURIComponent(vendorId)}/meal-drops`, { schema: z.array(mealDropSchema) });
     },
 
     async getDish(dishId) {
-      return fetchApi(`/v1/catalog/dishes/${encodeURIComponent(dishId)}`);
+      return fetchApi(`/v1/catalog/dishes/${encodeURIComponent(dishId)}`, { schema: mealListingSchema });
     },
 
     async getOffer(offerId) {
-      return fetchApi(`/v1/catalog/offers/${encodeURIComponent(offerId)}`);
+      return fetchApi(`/v1/catalog/offers/${encodeURIComponent(offerId)}`, { schema: menuOfferSchema });
     },
 
     async getMealDrop(mealDropId) {
-      return fetchApi(`/v1/catalog/meal-drops/${encodeURIComponent(mealDropId)}`);
+      return fetchApi(`/v1/catalog/meal-drops/${encodeURIComponent(mealDropId)}`, { schema: mealDropDetailSchema });
     },
   };
 
   const delivery: DeliveryRepository = {
     async getAreas() {
-      return fetchApi(`/v1/delivery/areas`);
+      return fetchApi(`/v1/delivery/areas`, { schema: z.array(areaSummarySchema) });
     },
 
     async checkEligibility({ vendorId, areaId }) {
       const params = new URLSearchParams({ vendorId, areaId });
-      return fetchApi(`/v1/delivery/eligibility?${params.toString()}`);
+      return fetchApi(`/v1/delivery/eligibility?${params.toString()}`, { schema: deliveryEligibilitySchema });
     },
   };
 
   const commerce: CommerceRepository = {
     async getOrders() {
-      return fetchApi(`/v1/orders`);
+      return fetchApi(`/v1/orders`, { schema: z.array(orderReadSchema) });
     },
 
     async getOrder(orderId) {
-      return fetchApi(`/v1/orders/${encodeURIComponent(orderId)}`);
+      return fetchApi(`/v1/orders/${encodeURIComponent(orderId)}`, { schema: orderReadSchema });
     },
 
     async quote(input) {
@@ -229,11 +278,11 @@ export function createHttpRepositories(
 
   const account: AccountRepository = {
     async getProfile() {
-      return fetchApi(`/v1/account/profile`);
+      return fetchApi(`/v1/account/profile`, { schema: customerProfileSchema });
     },
 
     async getAddresses() {
-      return fetchApi(`/v1/account/addresses`);
+      return fetchApi(`/v1/account/addresses`, { schema: z.array(customerAddressSchema) });
     },
   };
 
@@ -247,6 +296,63 @@ export function createHttpRepositories(
         method: "POST",
         body: JSON.stringify(input),
       });
+    },
+
+    // Phase 4 operator (web operator agent): vendor catalog, onboarding, payouts, notifications.
+    async getCatalog() {
+      return fetchApi(`/v1/vendor/catalog`, { schema: vendorCatalogResponseSchema });
+    },
+    async createDish(input) {
+      return fetchApi(`/v1/vendor/dishes`, { method: "POST", body: JSON.stringify(input), schema: vendorDishSchema });
+    },
+    async updateDish(dishId, input) {
+      return fetchApi(`/v1/vendor/dishes/${encodeURIComponent(dishId)}`, { method: "PATCH", body: JSON.stringify(input), schema: vendorDishSchema });
+    },
+    async archiveDish(dishId) {
+      const result = await fetchApi<unknown>(`/v1/vendor/dishes/${encodeURIComponent(dishId)}`, { method: "DELETE" });
+      return result.ok ? ok(null) : result;
+    },
+    async createMealDrop(input) {
+      return fetchApi(`/v1/vendor/meal-drops`, { method: "POST", body: JSON.stringify(input), schema: vendorMealDropSchema });
+    },
+    async updateMealDrop(mealDropId, input) {
+      return fetchApi(`/v1/vendor/meal-drops/${encodeURIComponent(mealDropId)}`, {
+        method: "PATCH",
+        body: JSON.stringify(input),
+        schema: operatorSchemas.mealDropUpdate,
+      });
+    },
+    async replaceZones(input) {
+      return fetchApi(`/v1/vendor/zones`, { method: "PUT", body: JSON.stringify(input), schema: operatorSchemas.zones });
+    },
+    async updateStorefront(input) {
+      return fetchApi(`/v1/vendor/storefront`, { method: "PATCH", body: JSON.stringify(input), schema: vendorStorefrontSettingsSchema });
+    },
+    async setHours(input) {
+      return fetchApi(`/v1/vendor/hours`, { method: "PUT", body: JSON.stringify(input), schema: operatingHoursSchema });
+    },
+    async submitApplication(input) {
+      const result = await fetchApi(`/v1/vendor-applications`, { method: "POST", body: JSON.stringify(input), schema: operatorSchemas.application });
+      return result.ok ? ok(result.data.application) : result;
+    },
+    async getMyApplication() {
+      const result = await fetchApi(`/v1/vendor-applications/mine`, { schema: myVendorApplicationResponseSchema });
+      return result.ok ? ok(result.data.application) : result;
+    },
+    async getBalance() {
+      return fetchApi(`/v1/vendor/balance`, { schema: vendorBalanceSchema });
+    },
+    async getPayouts() {
+      const result = await fetchApi(`/v1/vendor/payouts`, { schema: payoutLinesResponseSchema });
+      return result.ok ? ok(result.data.items) : result;
+    },
+    async getNotifications() {
+      const result = await fetchApi(`/v1/notifications`, { schema: notificationsResponseSchema });
+      return result.ok ? ok(result.data.items) : result;
+    },
+    async markNotificationRead(notificationId) {
+      const result = await fetchApi<unknown>(`/v1/notifications/${encodeURIComponent(notificationId)}/read`, { method: "POST" });
+      return result.ok ? ok(null) : result;
     },
   };
 
@@ -266,6 +372,107 @@ export function createHttpRepositories(
         schema: refundResponseSchema,
       });
     },
+
+    // Phase 4 operator (web operator agent): applications, reviews, support cases, users, payout batches.
+    async listVendorApplications() {
+      const result = await fetchApi(`/v1/admin/vendor-applications`, { schema: vendorApplicationListResponseSchema });
+      return result.ok ? ok(result.data.items) : result;
+    },
+    async reviewVendorApplication(vendorId, input) {
+      const result = await fetchApi(`/v1/admin/vendors/${encodeURIComponent(vendorId)}/review`, {
+        method: "POST",
+        body: JSON.stringify(input),
+        schema: operatorSchemas.application,
+      });
+      return result.ok ? ok(result.data.application) : result;
+    },
+    async listVendorReviews(vendorId) {
+      return fetchApi(`/v1/catalog/vendors/${encodeURIComponent(vendorId)}/reviews`, { schema: vendorReviewsResponseSchema });
+    },
+    async hideReview(reviewId, input) {
+      const result = await fetchApi<unknown>(`/v1/admin/reviews/${encodeURIComponent(reviewId)}/hide`, { method: "POST", body: JSON.stringify(input) });
+      return result.ok ? ok(null) : result;
+    },
+    async listSupportCases() {
+      const result = await fetchApi(`/v1/admin/support/cases`, { schema: operatorSchemas.adminCases });
+      return result.ok ? ok(result.data.items) : result;
+    },
+    async resolveSupportCase(caseId, input) {
+      const result = await fetchApi(`/v1/admin/support/cases/${encodeURIComponent(caseId)}/resolve`, {
+        method: "POST",
+        body: JSON.stringify(input),
+        schema: operatorSchemas.resolvedCase,
+      });
+      return result.ok ? ok(result.data.case) : result;
+    },
+    async setUserStatus(userId, input) {
+      return fetchApi(`/v1/admin/users/${encodeURIComponent(userId)}/status`, { method: "POST", body: JSON.stringify(input), schema: operatorSchemas.userStatus });
+    },
+    async listPayoutBatches() {
+      const result = await fetchApi(`/v1/admin/payout-batches`, { schema: payoutBatchesResponseSchema });
+      return result.ok ? ok(result.data.items) : result;
+    },
+    async createPayoutBatch(input) {
+      const result = await fetchApi(`/v1/admin/payout-batches`, { method: "POST", body: JSON.stringify(input), schema: payoutBatchResponseSchema });
+      return result.ok ? ok(result.data.batch) : result;
+    },
+  };
+
+  /* ---------------- Phase 4 customer (web end-user agent) ---------------- */
+  const noContent = async (path: string, method: "PUT" | "DELETE" | "POST"): Promise<Result<null>> => {
+    const result = await fetchApi<unknown>(path, { method });
+    return result.ok ? ok(null) : result;
+  };
+
+  const customer: CustomerRepository = {
+    async getVendorReviews(vendorId) {
+      return fetchApi(`/v1/catalog/vendors/${encodeURIComponent(vendorId)}/reviews`, { schema: vendorReviewsResponseSchema });
+    },
+    async submitReview(orderId, input) {
+      const result = await fetchApi(`/v1/orders/${encodeURIComponent(orderId)}/review`, {
+        method: "POST",
+        body: JSON.stringify(input),
+        schema: z.object({ review: publicReviewSchema }),
+      });
+      return result.ok ? ok(result.data.review) : result;
+    },
+    async listSupportCases() {
+      const result = await fetchApi(`/v1/support/cases`, { schema: z.object({ items: z.array(supportCaseSchema) }) });
+      return result.ok ? ok(result.data.items) : result;
+    },
+    async createSupportCase(input) {
+      const result = await fetchApi(`/v1/support/cases`, { method: "POST", body: JSON.stringify(input), schema: z.object({ case: supportCaseSchema }) });
+      return result.ok ? ok(result.data.case) : result;
+    },
+    async updateProfile(input) {
+      return fetchApi(`/v1/account/profile`, { method: "PATCH", body: JSON.stringify(input), schema: customerProfileSchema });
+    },
+    async createAddress(input) {
+      return fetchApi(`/v1/account/addresses`, { method: "POST", body: JSON.stringify(input), schema: customerAddressSchema });
+    },
+    async setDefaultAddress(addressId) {
+      return fetchApi(`/v1/account/addresses/${encodeURIComponent(addressId)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ isDefault: true }),
+        schema: customerAddressSchema,
+      });
+    },
+    async deleteAddress(addressId) {
+      return noContent(`/v1/account/addresses/${encodeURIComponent(addressId)}`, "DELETE");
+    },
+    async setPostSaved(postId, saved) {
+      return noContent(`/v1/discovery/saved-posts/${encodeURIComponent(postId)}`, saved ? "PUT" : "DELETE");
+    },
+    async setVendorFollowed(vendorId, following) {
+      return noContent(`/v1/discovery/follows/${encodeURIComponent(vendorId)}`, following ? "PUT" : "DELETE");
+    },
+    async getNotifications() {
+      const result = await fetchApi(`/v1/notifications`, { schema: notificationsResponseSchema });
+      return result.ok ? ok(result.data.items) : result;
+    },
+    async markNotificationRead(notificationId) {
+      return noContent(`/v1/notifications/${encodeURIComponent(notificationId)}/read`, "POST");
+    },
   };
 
   return {
@@ -277,5 +484,6 @@ export function createHttpRepositories(
     account,
     vendor,
     admin,
+    customer, // Phase 4 customer (web end-user agent)
   };
 }

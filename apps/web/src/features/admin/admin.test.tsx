@@ -4,13 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { adminDashboard } from "@mealhrs/mocks";
 import { AdminActivityProvider } from "@/lib/admin-activity-context";
 import { AdminOverviewView } from "./overview/admin-overview-view";
-import {
-  CustomerReviewView,
-  DisputesView,
-  ModerationView,
-  OrderReviewView,
-  VendorReviewView,
-} from "./operations/admin-operations";
+import { CustomerReviewView, ModerationView, OrderReviewView } from "./operations/admin-operations";
 import {
   AdminAnalyticsView,
   AdminAuditView,
@@ -51,17 +45,6 @@ describe("Admin workspace", () => {
     expect(screen.queryByText(/persona/i)).not.toBeInTheDocument();
   });
 
-  it("Vendors: approval is labelled a local preview and bank numbers are masked", () => {
-    renderWithAdmin(<VendorReviewView vendors={adminDashboard.vendors} />);
-    fireEvent.click(screen.getByRole("button", { name: "Approve preview" }));
-    expect(screen.getByRole("status")).toHaveTextContent(/updated locally/i);
-
-    fireEvent.click(screen.getAllByRole("button", { name: /Inspect compliance/i })[0]!);
-    const dialog = screen.getByRole("dialog");
-    expect(dialog).toHaveTextContent("•••• 6789");
-    expect(dialog).not.toHaveTextContent("0123456789");
-  });
-
   it("Customers: Customer 360 shows real addresses without invented fallbacks", () => {
     renderWithAdmin(<CustomerReviewView customers={adminDashboard.customers} />);
     fireEvent.click(screen.getAllByRole("button", { name: /Customer 360/i })[0]!);
@@ -90,29 +73,6 @@ describe("Admin workspace", () => {
     expect(input.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
     expect(input).not.toHaveProperty("amountKobo");
     expect(await screen.findByRole("status")).toHaveTextContent(/Refund pending/);
-  });
-
-  it("Disputes: Resolve preview stays local; a failed partial refund shows the API message and keeps the key", async () => {
-    const onRefund = vi.fn().mockResolvedValue({ ok: false, message: "Refund exceeds the amount paid." });
-    renderWithAdmin(<DisputesView disputes={adminDashboard.disputes} onRefund={onRefund} />);
-
-    fireEvent.click(screen.getByRole("button", { name: /Inspect claim & evidence/i }));
-    fireEvent.click(screen.getByLabelText(/Partial refund/));
-    fireEvent.click(screen.getByRole("button", { name: /Continue to refund/i }));
-    fireEvent.change(screen.getByLabelText("Amount (₦)"), { target: { value: "2000" } });
-    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Leaking soup container" } });
-    fireEvent.click(screen.getByRole("button", { name: "Confirm refund" }));
-    await waitFor(() => expect(onRefund).toHaveBeenCalledTimes(1));
-    expect(onRefund.mock.calls[0]![1]).toMatchObject({ amountKobo: 200000 });
-    expect(await screen.findByRole("alert")).toHaveTextContent("Refund exceeds the amount paid.");
-
-    fireEvent.click(screen.getByRole("button", { name: "Confirm refund" }));
-    await waitFor(() => expect(onRefund).toHaveBeenCalledTimes(2));
-    expect(onRefund.mock.calls[1]![1].idempotencyKey).toBe(onRefund.mock.calls[0]![1].idempotencyKey);
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-
-    fireEvent.click(screen.getByRole("button", { name: "Resolve preview" }));
-    expect(screen.getByRole("status")).toHaveTextContent(/resolved locally; no refund was issued/i);
   });
 
   it("Moderation: lists items", () => {

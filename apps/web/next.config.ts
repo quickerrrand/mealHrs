@@ -3,24 +3,9 @@ import { PHASE_PRODUCTION_BUILD, PHASE_PRODUCTION_SERVER } from "next/constants"
 
 const isDev = process.env.NODE_ENV !== "production";
 
-// M-2. Next.js inlines small bootstrap scripts and the UI uses inline styles, hence 'unsafe-inline'.
-// shortcut: no CSP nonce; move script-src to a per-request nonce (proxy.ts) if inline scripts become a concern.
-const contentSecurityPolicy = [
-  "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob:",
-  "media-src 'self' blob:",
-  "font-src 'self' data:",
-  `connect-src 'self'${isDev ? " ws: wss:" : ""}`,
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'self' https://checkout.paystack.com",
-  "frame-ancestors 'none'",
-].join("; ");
+// EG-15: the Content-Security-Policy (per-request script nonce) is set in src/proxy.ts, not here.
 
 const securityHeaders = [
-  { key: "Content-Security-Policy", value: contentSecurityPolicy },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "X-Frame-Options", value: "DENY" },

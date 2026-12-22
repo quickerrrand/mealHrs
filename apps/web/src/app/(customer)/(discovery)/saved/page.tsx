@@ -4,11 +4,13 @@ import { SavedContent } from "@/features/saved/saved-content";
 import styles from "@/features/discovery/discovery.module.css";
 
 export default async function SavedPage() {
-  const [meals, vendorsResult] = await Promise.all([
+  const [meals, vendorsResult, postsResult] = await Promise.all([
     loadAllMeals(),
     repositories.discovery.getFollowedVendors(),
+    repositories.discovery.getSavedPosts(),
   ]);
   if (!vendorsResult.ok) throw new Error(vendorsResult.error.message);
+  if (!postsResult.ok) throw new Error(postsResult.error.message);
   const vendors = vendorsResult.data;
 
   return (
@@ -20,7 +22,7 @@ export default async function SavedPage() {
           <p>Meals, drops and kitchens you want to come back to.</p>
         </div>
       </div>
-      <SavedContent allMeals={meals} allVendors={vendors} />
+      <SavedContent allMeals={meals} allVendors={vendors} savedPosts={postsResult.data} />
     </div>
   );
 }
