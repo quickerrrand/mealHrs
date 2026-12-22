@@ -2,6 +2,7 @@ import { describe, expect, it, beforeAll, afterAll } from "vitest";
 import { buildServer } from "./server";
 import { seedDatabase } from "./db/seed";
 import type { FastifyInstance } from "fastify";
+import { authHeaderFor } from "./test-helpers";
 import { asAreaId, asVendorId } from "@mealhrs/domain";
 
 // Adapter function identical to apps/web/src/lib/http-repositories.ts
@@ -122,50 +123,46 @@ describe("Full-Stack End-to-End Live Integration Verification", () => {
 
   it("End-to-End: Web client fetches Super Admin dashboard and validates nationwide hub state", async () => {
     const repos = createHttpRepositories(serverUrl);
-    const adminRes = await repos.admin.getDashboard();
+    expect((await repos.admin.getDashboard()).ok).toBe(false); // anonymous → 401
 
-    expect(adminRes.ok).toBe(true);
-    if (adminRes.ok) {
-      expect(adminRes.data.access.name).toBe("Nneka Okafor");
-      expect(adminRes.data.access.role).toBe("super_admin");
-      expect(adminRes.data.deliveryZones.length).toBeGreaterThanOrEqual(6);
-      expect(adminRes.data.vendors.length).toBeGreaterThanOrEqual(6);
-      expect(adminRes.data.analytics.gmvToday.amount).toBe(94500);
-    }
+    const res = await fetch(`${serverUrl}/v1/admin/dashboard`, { headers: await authHeaderFor("admin-nneka") });
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.access.name).toBe("Nneka Okafor");
+    expect(data.access.role).toBe("super_admin");
+    expect(data.deliveryZones.length).toBeGreaterThanOrEqual(6);
+    expect(data.vendors.length).toBeGreaterThanOrEqual(6);
+    // Computed from paid orders, never a hard-coded figure.
+    expect(data.finance.grossOrderValue.amount).toBeGreaterThanOrEqual(16_400);
   });
 
-  it("End-to-End: Web client executes checkout and verifies newly placed order in database", async () => {
-    // 1. Post checkout directly to API
+  it("End-to-End: signed-in checkout over HTTP is priced by the server and listed only for its owner", async () => {
+    const auth = await authHeaderFor("customer-teni");
     const res = await fetch(`${serverUrl}/v1/orders/checkout`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...auth },
       body: JSON.stringify({
         vendorId: "vendor-amaka",
-        vendorName: "Amaka's Kitchen",
-        totalNgn: 10400,
-        subtotalNgn: 9200,
-        deliveryFeeNgn: 900,
-        packagingFeeNgn: 300,
+        orderingMode: "immediate",
         fulfillmentMode: "delivery",
-        deliveryAddress: "5 Tombia Street, Old GRA",
-        items: [{ name: "Bole & Roasted Fish", quantity: 2, unitPrice: 4600 }],
+        areaId: "area-ikotun",
+        deliveryAddress: "5 Community Road, Ikotun, Lagos",
+        idempotencyKey: "6f1d2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b",
+        items: [{ offerId: "offer-dish-jollof-chicken", quantity: 2 }],
+        totalNgn: 1, // ignored: the server prices from the DB
       }),
     });
-
     expect(res.status).toBe(201);
     const data = await res.json();
-    expect(data.success).toBe(true);
-    expect(data.order.reference).toMatch(/^MH-\d+/);
+    expect(data.order.reference).toMatch(/^MH-[A-Z2-9]{8}$/);
+    expect(data.order.paymentStatus).toBe("pending");
+    // 2 × ₦4,500 + ₦800 delivery + ₦300 service fee
+    expect(data.order.total.amount).toBe(10100);
 
-    // 2. Query orders via repository adapter
-    const repos = createHttpRepositories(serverUrl);
-    const ordersRes = await repos.commerce.getOrders();
-    expect(ordersRes.ok).toBe(true);
-    if (ordersRes.ok) {
-      const match = ordersRes.data.find((o: any) => o.reference === data.order.reference);
-      expect(match).toBeDefined();
-      expect(match.vendorName).toBe("Amaka's Kitchen");
-      expect(match.total.amount).toBe(10400);
-    }
+    const mine = await (await fetch(`${serverUrl}/v1/orders`, { headers: auth })).json();
+    expect(mine.some((o: { reference: string }) => o.reference === data.order.reference)).toBe(true);
+    const other = await (await fetch(`${serverUrl}/v1/orders`, { headers: await authHeaderFor("customer-chidera") })).json();
+    expect(other.some((o: { reference: string }) => o.reference === data.order.reference)).toBe(false);
+    expect((await fetch(`${serverUrl}/v1/orders`)).status).toBe(401);
   });
 });

@@ -1,268 +1,122 @@
 import type { FastifyInstance } from "fastify";
-import { eq } from "drizzle-orm";
-import {
-  getDb,
-  vendorsTable,
-  dishesTable,
-  mealDropsTable,
-} from "../db/index";
-import {
-  asVendorId,
-  asDishId,
-  asMealDropId,
-} from "@mealhrs/domain";
-import { toMenuOffer } from "./catalog-mappers";
+import { and, eq, inArray } from "drizzle-orm";
+import { z } from "zod";
+import { getDb, vendorsTable, dishesTable, mealDropsTable } from "../db/index";
+import { asVendorId, asDishId, asMealDropId } from "@mealhrs/domain";
+import { toMenuOffer, toPublicDish, toPublicVendor } from "./catalog-mappers";
+import { parseOrReply, sendError } from "../plugins/errors";
+
+type VendorRow = typeof vendorsTable.$inferSelect;
+type DishRow = typeof dishesTable.$inferSelect;
+type DropRow = typeof mealDropsTable.$inferSelect;
+
+const key = z.string().trim().min(1).max(128);
+const slugParams = z.object({ slug: key });
+const vendorParams = z.object({ vendorId: key });
+const dishParams = z.object({ dishId: key });
+const offerParams = z.object({ offerId: key });
+const dropParams = z.object({ mealDropId: key });
+
+// Only reviewed kitchens are public (C-12).
+const isPublic = eq(vendorsTable.status, "approved");
+
+function toMealDrop(drop: DropRow) {
+  return {
+    id: asMealDropId(drop.id),
+    vendorId: asVendorId(drop.vendorId),
+    name: drop.title,
+    summary: drop.title,
+    scheduledDate: drop.batchDate,
+    orderCutoff: drop.cutoffTime,
+    fulfillmentWindow: drop.batchDate + ", 1:00–4:00 PM",
+    totalPortions: drop.portionsMax,
+    reservedPortions: drop.portionsReserved,
+    status: drop.status,
+    imageUrl: "/assets/hero-jollof.png",
+    items: [{ offerId: `offer-${drop.dishId}`, dishId: asDishId(drop.dishId), quantityLimit: 4 }],
+  };
+}
 
 export async function catalogRoutes(app: FastifyInstance) {
-
-  /* -------------------------------------------------------------------------- */
-  /* CATALOG                                                                    */
-  /* -------------------------------------------------------------------------- */
-
   app.get("/v1/catalog/meals", async () => {
     const db = getDb();
-    const dishes = await db.select().from(dishesTable);
-    const vendors = await db.select().from(vendorsTable);
+    const vendors: VendorRow[] = await db.select().from(vendorsTable).where(isPublic);
+    const byId = new Map(vendors.map((v) => [v.id, v]));
+    const dishes: DishRow[] = vendors.length
+      ? await db.select().from(dishesTable).where(inArray(dishesTable.vendorId, [...byId.keys()]))
+      : [];
 
-    return dishes.map((dish: typeof dishesTable.$inferSelect) => {
-      const vendor = vendors.find((v: typeof vendorsTable.$inferSelect) => v.id === dish.vendorId);
-      return {
-        dish: {
-          id: asDishId(dish.id),
-          vendorId: asVendorId(dish.vendorId),
-          name: dish.name,
-          slug: dish.slug,
-          description: dish.description,
-          category: dish.category,
-          allergens: JSON.parse(dish.allergens),
-          optionGroups: JSON.parse(dish.optionGroups),
-        },
-        offer: toMenuOffer(dish),
-        vendor: vendor
-          ? {
-              id: asVendorId(vendor.id),
-              slug: vendor.slug,
-              name: vendor.name,
-              handle: vendor.handle,
-              description: vendor.description,
-              publicArea: vendor.publicArea,
-              category: vendor.category,
-              verified: vendor.verified,
-              rating: Number(vendor.rating),
-              reviewCount: vendor.reviewCount,
-              avatarUrl: vendor.avatarUrl,
-              coverUrl: vendor.coverUrl,
-              acceptsOrders: vendor.acceptsOrders,
-              fulfillmentModes: JSON.parse(vendor.fulfillmentModes),
-            }
-          : null,
-      };
+    return dishes.map((dish) => {
+      const vendor = byId.get(dish.vendorId);
+      return { dish: toPublicDish(dish), offer: toMenuOffer(dish), vendor: vendor ? toPublicVendor(vendor) : null };
     });
   });
 
   app.get("/v1/catalog/vendors/:slug", async (req, reply) => {
-    const { slug } = req.params as { slug: string };
-    const db = getDb();
-    const vendors = await db.select().from(vendorsTable).where(eq(vendorsTable.slug, slug));
+    const params = parseOrReply(slugParams, req.params, reply);
+    if (!params) return reply;
+    const vendors: VendorRow[] = await getDb()
+      .select()
+      .from(vendorsTable)
+      .where(and(eq(vendorsTable.slug, params.slug), isPublic));
     const vendor = vendors[0];
-
-    if (!vendor) {
-      return reply.code(404).send({ error: "Vendor not found" });
-    }
-
-    return {
-      id: asVendorId(vendor.id),
-      slug: vendor.slug,
-      name: vendor.name,
-      handle: vendor.handle,
-      description: vendor.description,
-      publicArea: vendor.publicArea,
-      category: vendor.category,
-      verified: vendor.verified,
-      rating: Number(vendor.rating),
-      reviewCount: vendor.reviewCount,
-      avatarUrl: vendor.avatarUrl,
-      coverUrl: vendor.coverUrl,
-      acceptsOrders: vendor.acceptsOrders,
-      fulfillmentModes: JSON.parse(vendor.fulfillmentModes),
-    };
+    if (!vendor) return sendError(reply, "not_found", "Vendor not found");
+    return toPublicVendor(vendor);
   });
 
-  app.get("/v1/catalog/vendors/:vendorId/menu", async (req) => {
-    const { vendorId } = req.params as { vendorId: string };
-    const db = getDb();
-    const dishes = await db.select().from(dishesTable).where(eq(dishesTable.vendorId, vendorId));
-
-    return dishes.map((d: typeof dishesTable.$inferSelect) => ({
-      dish: {
-        id: asDishId(d.id),
-        vendorId: asVendorId(d.vendorId),
-        name: d.name,
-        slug: d.slug,
-        description: d.description,
-        category: d.category,
-        imageUrl: d.imageUrl,
-        allergens: JSON.parse(d.allergens),
-        optionGroups: JSON.parse(d.optionGroups),
-      },
-      offer: toMenuOffer(d),
-    }));
+  app.get("/v1/catalog/vendors/:vendorId/menu", async (req, reply) => {
+    const params = parseOrReply(vendorParams, req.params, reply);
+    if (!params) return reply;
+    const dishes: DishRow[] = await getDb().select().from(dishesTable).where(eq(dishesTable.vendorId, params.vendorId));
+    return dishes.map((d) => ({ dish: toPublicDish(d), offer: toMenuOffer(d) }));
   });
 
-  app.get("/v1/catalog/vendors/:vendorId/meal-drops", async (req) => {
-    const { vendorId } = req.params as { vendorId: string };
-    const db = getDb();
-    const drops = await db.select().from(mealDropsTable).where(eq(mealDropsTable.vendorId, vendorId));
-
-    return drops.map((drop: typeof mealDropsTable.$inferSelect) => ({
-      id: asMealDropId(drop.id),
-      vendorId: asVendorId(drop.vendorId),
-      name: drop.title,
-      summary: drop.title,
-      scheduledDate: drop.batchDate,
-      orderCutoff: drop.cutoffTime,
-      fulfillmentWindow: drop.batchDate + ", 1:00–4:00 PM",
-      totalPortions: drop.portionsMax,
-      reservedPortions: drop.portionsReserved,
-      status: drop.status,
-      imageUrl: "/assets/hero-jollof.png",
-      items: [
-        {
-          offerId: `offer-${drop.dishId}`,
-          dishId: asDishId(drop.dishId),
-          quantityLimit: 4,
-        },
-      ],
-    }));
+  app.get("/v1/catalog/vendors/:vendorId/meal-drops", async (req, reply) => {
+    const params = parseOrReply(vendorParams, req.params, reply);
+    if (!params) return reply;
+    const drops: DropRow[] = await getDb().select().from(mealDropsTable).where(eq(mealDropsTable.vendorId, params.vendorId));
+    return drops.map(toMealDrop);
   });
 
   app.get("/v1/catalog/dishes/:dishId", async (req, reply) => {
-    const { dishId } = req.params as { dishId: string };
+    const params = parseOrReply(dishParams, req.params, reply);
+    if (!params) return reply;
     const db = getDb();
-    const dishes = await db.select().from(dishesTable).where(eq(dishesTable.id, dishId));
+    const dishes: DishRow[] = await db.select().from(dishesTable).where(eq(dishesTable.id, params.dishId));
     const dish = dishes[0];
+    if (!dish) return sendError(reply, "not_found", "Dish not found");
 
-    if (!dish) {
-      return reply.code(404).send({ error: "Dish not found" });
-    }
-
-    const vendors = await db.select().from(vendorsTable).where(eq(vendorsTable.id, dish.vendorId));
+    const vendors: VendorRow[] = await db.select().from(vendorsTable).where(eq(vendorsTable.id, dish.vendorId));
     const vendor = vendors[0];
-
-    return {
-      dish: {
-        id: asDishId(dish.id),
-        vendorId: asVendorId(dish.vendorId),
-        name: dish.name,
-        slug: dish.slug,
-        description: dish.description,
-        category: dish.category,
-        allergens: JSON.parse(dish.allergens),
-        optionGroups: JSON.parse(dish.optionGroups),
-      },
-      offer: toMenuOffer(dish),
-      vendor: vendor
-        ? {
-            id: asVendorId(vendor.id),
-            slug: vendor.slug,
-            name: vendor.name,
-            handle: vendor.handle,
-            description: vendor.description,
-            publicArea: vendor.publicArea,
-            category: vendor.category,
-            verified: vendor.verified,
-            rating: Number(vendor.rating),
-            reviewCount: vendor.reviewCount,
-            avatarUrl: vendor.avatarUrl,
-            coverUrl: vendor.coverUrl,
-            acceptsOrders: vendor.acceptsOrders,
-            fulfillmentModes: JSON.parse(vendor.fulfillmentModes),
-          }
-        : null,
-    };
+    return { dish: toPublicDish(dish), offer: toMenuOffer(dish), vendor: vendor ? toPublicVendor(vendor) : null };
   });
 
   app.get("/v1/catalog/offers/:offerId", async (req, reply) => {
-    const { offerId } = req.params as { offerId: string };
-    const db = getDb();
-    const dishId = offerId.startsWith("offer-") ? offerId.replace("offer-", "") : offerId;
-    const dishes = await db.select().from(dishesTable).where(eq(dishesTable.id, dishId));
+    const params = parseOrReply(offerParams, req.params, reply);
+    if (!params) return reply;
+    const dishId = params.offerId.startsWith("offer-") ? params.offerId.slice("offer-".length) : params.offerId;
+    const dishes: DishRow[] = await getDb().select().from(dishesTable).where(eq(dishesTable.id, dishId));
     const dish = dishes[0];
-
-    if (!dish) {
-      return reply.code(404).send({ error: "Offer not found" });
-    }
-
-    const offer = toMenuOffer(dish);
-    return {
-      ...offer,
-      id: offerId,
-    };
+    if (!dish) return sendError(reply, "not_found", "Offer not found");
+    return { ...toMenuOffer(dish), id: params.offerId };
   });
 
   app.get("/v1/catalog/meal-drops/:mealDropId", async (req, reply) => {
-    const { mealDropId } = req.params as { mealDropId: string };
+    const params = parseOrReply(dropParams, req.params, reply);
+    if (!params) return reply;
     const db = getDb();
-    const drops = await db.select().from(mealDropsTable).where(eq(mealDropsTable.id, mealDropId));
+    const drops: DropRow[] = await db.select().from(mealDropsTable).where(eq(mealDropsTable.id, params.mealDropId));
     const drop = drops[0];
+    if (!drop) return sendError(reply, "not_found", "Meal Drop not found");
 
-    if (!drop) {
-      return reply.code(404).send({ error: "Meal Drop not found" });
-    }
-
-    const vendors = await db.select().from(vendorsTable).where(eq(vendorsTable.id, drop.vendorId));
+    const vendors: VendorRow[] = await db.select().from(vendorsTable).where(eq(vendorsTable.id, drop.vendorId));
     const vendor = vendors[0];
-    const dropDishes = await db.select().from(dishesTable).where(eq(dishesTable.id, drop.dishId));
+    const dropDishes: DishRow[] = await db.select().from(dishesTable).where(eq(dishesTable.id, drop.dishId));
 
     return {
-      mealDrop: {
-        id: asMealDropId(drop.id),
-        vendorId: asVendorId(drop.vendorId),
-        name: drop.title,
-        summary: drop.title,
-        scheduledDate: drop.batchDate,
-        orderCutoff: drop.cutoffTime,
-        fulfillmentWindow: drop.batchDate + ", 1:00–4:00 PM",
-        totalPortions: drop.portionsMax,
-        reservedPortions: drop.portionsReserved,
-        status: drop.status,
-        imageUrl: "/assets/hero-jollof.png",
-        items: [
-          {
-            offerId: `offer-${drop.dishId}`,
-            dishId: asDishId(drop.dishId),
-            quantityLimit: 4,
-          },
-        ],
-      },
-      vendor: vendor
-        ? {
-            id: asVendorId(vendor.id),
-            slug: vendor.slug,
-            name: vendor.name,
-            handle: vendor.handle,
-            description: vendor.description,
-            publicArea: vendor.publicArea,
-            category: vendor.category,
-            verified: vendor.verified,
-            rating: Number(vendor.rating),
-            reviewCount: vendor.reviewCount,
-            avatarUrl: vendor.avatarUrl,
-            coverUrl: vendor.coverUrl,
-            acceptsOrders: vendor.acceptsOrders,
-            fulfillmentModes: JSON.parse(vendor.fulfillmentModes),
-          }
-        : null,
-      dishes: dropDishes.map((d: typeof dishesTable.$inferSelect) => ({
-        id: asDishId(d.id),
-        vendorId: asVendorId(d.vendorId),
-        name: d.name,
-        slug: d.slug,
-        description: d.description,
-        category: d.category,
-        allergens: JSON.parse(d.allergens),
-        optionGroups: JSON.parse(d.optionGroups),
-      })),
+      mealDrop: toMealDrop(drop),
+      vendor: vendor ? toPublicVendor(vendor) : null,
+      dishes: dropDishes.map(toPublicDish),
     };
   });
 }

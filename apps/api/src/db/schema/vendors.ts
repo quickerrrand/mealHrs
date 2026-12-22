@@ -9,20 +9,23 @@ export const vendorsTable = pgTable("vendors", {
   publicArea: text("public_area").notNull(),
   state: text("state").notNull().default("Lagos"),
   category: text("category").notNull(),
-  verified: boolean("verified").notNull().default(true),
-  rating: text("rating").notNull().default("4.8"),
+  verified: boolean("verified").notNull().default(false),
+  rating: text("rating"), // null until real reviews exist (0003)
   reviewCount: integer("review_count").notNull().default(0),
   avatarUrl: text("avatar_url").notNull(),
   coverUrl: text("cover_url").notNull(),
   acceptsOrders: boolean("accepts_orders").notNull().default(true),
   fulfillmentModes: text("fulfillment_modes").notNull().default('["delivery","pickup"]'),
-  status: text("status").notNull().default("approved"), // 'approved' | 'pending_review' | 'paused'
+  status: text("status").notNull().default("pending_review"), // CHECK: 'approved' | 'pending_review' | 'paused'
   cacNumber: text("cac_number"),
   bankName: text("bank_name"),
   accountNumber: text("account_number"),
   accountName: text("account_name"),
   kitchenAddress: text("kitchen_address"),
-  createdAt: timestamp("created_at").defaultNow().notNull(),
+  hygieneCertNumber: text("hygiene_cert_number"),
+  // Set only when an admin has checked the certificate evidence.
+  hygieneCertVerifiedAt: timestamp("hygiene_cert_verified_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
 export const vendorDeliveryZonesTable = pgTable("vendor_delivery_zones", {

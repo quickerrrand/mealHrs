@@ -17,7 +17,7 @@ const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 const hashToken = (token: string) => crypto.createHash("sha256").update(token).digest("hex");
 
-function readToken(req: FastifyRequest): string | null {
+export function readToken(req: FastifyRequest): string | null {
   const auth = req.headers.authorization;
   if (auth?.startsWith("Bearer ")) return auth.slice(7).trim() || null;
   for (const part of (req.headers.cookie ?? "").split(";")) {

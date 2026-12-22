@@ -1,217 +1,126 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
 import crypto from "node:crypto";
 import { eq } from "drizzle-orm";
-import {
-  getDb,
-  ordersTable,
-  auditLogsTable,
-} from "../db/index";
+import { simulatorCompleteInputSchema, type AuthUser, type PaymentStatusResponse } from "@mealhrs/contracts";
+import { asOrderId } from "@mealhrs/domain";
+import { getDb, ordersTable } from "../db/index";
+import { env } from "../env";
+import { requireUser } from "../plugins/auth";
+import { parseOrReply, sendError } from "../plugins/errors";
+import { markPaid, markPaymentFailed, verifyWithPaystack } from "../services/payments";
+import { applyRefundOutcome } from "../services/refunds";
+
+type OrderRow = typeof ordersTable.$inferSelect;
+
+/** Order behind a payment reference, if the user is its owner, its kitchen or an admin. */
+async function orderForPayment(reference: string, user: AuthUser): Promise<{ order: OrderRow; owner: boolean } | null> {
+  const [order]: OrderRow[] = await getDb().select().from(ordersTable).where(eq(ordersTable.paymentReference, reference)).limit(1);
+  if (!order) return null;
+  const owner = order.customerId === user.id;
+  const allowed = owner || user.role === "admin" || (user.role === "vendor" && user.vendorId === order.vendorId);
+  return allowed ? { order, owner } : null;
+}
+
+async function statusResponse(reference: string, reply: FastifyReply) {
+  const [order]: OrderRow[] = await getDb().select().from(ordersTable).where(eq(ordersTable.paymentReference, reference)).limit(1);
+  if (!order) return sendError(reply, "not_found", "Payment not found.");
+  const body: PaymentStatusResponse = {
+    reference,
+    orderId: asOrderId(order.id),
+    paymentStatus: order.paymentStatus,
+    orderStatus: order.orderStatus,
+  };
+  return body;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
 export async function paymentsRoutes(app: FastifyInstance) {
-
-  /* -------------------------------------------------------------------------- */
-  /* PAYSTACK PAYMENT INTEGRATION                                               */
-  /* -------------------------------------------------------------------------- */
-
-  app.post("/v1/payments/paystack/initialize", async (req, reply) => {
-    const { orderId, email, amountNgn, callbackUrl } = req.body as {
-      orderId: string;
-      email: string;
-      amountNgn: number;
-      callbackUrl?: string;
-    };
-
-    if (!orderId || !email || !amountNgn) {
-      return reply.code(400).send({ error: "orderId, email, and amountNgn are required" });
-    }
-
-    const reference = `pstk_${orderId}_${Date.now()}`;
-    let authorizationUrl = `https://checkout.paystack.com/${reference}`;
-    let accessCode = `pstk_acc_${reference}`;
-
-    const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
-    const hasLivePaystackKey = Boolean(
-      paystackSecret &&
-      (paystackSecret.startsWith("sk_test_") || paystackSecret.startsWith("sk_live_")) &&
-      !paystackSecret.includes("placeholder")
-    );
-
-    if (hasLivePaystackKey && paystackSecret) {
-      try {
-        const paystackRes = await fetch("https://api.paystack.co/transaction/initialize", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${paystackSecret}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            email,
-            amount: Math.round(Number(amountNgn) * 100),
-            reference,
-            callback_url: callbackUrl,
-            metadata: { orderId },
-          }),
-        });
-
-        const paystackJson = (await paystackRes.json()) as any;
-        if (paystackJson.status && paystackJson.data) {
-          authorizationUrl = paystackJson.data.authorization_url;
-          accessCode = paystackJson.data.access_code;
-        }
-      } catch (err) {
-        // Fall back gracefully
-      }
-    }
-
-    return {
-      authorizationUrl,
-      accessCode,
-      reference,
-    };
-  });
-
-  app.get("/v1/payments/paystack/verify/:reference", async (req, reply) => {
+  /**
+   * Read-only status for the payment-result page (C-4). In paystack mode a pending payment is verified
+   * server-side and applied through the same idempotent markPaid as the webhook.
+   */
+  app.get("/v1/payments/:reference/status", { preHandler: requireUser() }, async (req, reply) => {
     const { reference } = req.params as { reference: string };
-    const db = getDb();
-    const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
-    const hasLivePaystackKey = Boolean(
-      paystackSecret &&
-      (paystackSecret.startsWith("sk_test_") || paystackSecret.startsWith("sk_live_")) &&
-      !paystackSecret.includes("placeholder")
-    );
-
-    // Look up order by paystackReference, order reference, or ID
-    const byPaystackRef = await db
-      .select()
-      .from(ordersTable)
-      .where(eq(ordersTable.paystackReference, reference));
-    const byRef = byPaystackRef.length > 0 ? byPaystackRef : await db
-      .select()
-      .from(ordersTable)
-      .where(eq(ordersTable.reference, reference));
-    const order = byRef[0] ?? (await db.select().from(ordersTable).where(eq(ordersTable.id, reference)))[0];
-
-    let isSuccess = false;
-
-    if (hasLivePaystackKey && paystackSecret) {
+    const found = await orderForPayment(reference, req.user!);
+    if (!found) return sendError(reply, "not_found", "Payment not found.");
+    if (env.PAYMENTS_MODE === "paystack" && found.order.paymentProvider === "paystack" && found.order.paymentStatus === "pending") {
       try {
-        const verifyRes = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
-          headers: {
-            Authorization: `Bearer ${paystackSecret}`,
-          },
-        });
-        const verifyJson = (await verifyRes.json()) as any;
-        if (verifyJson.status && verifyJson.data?.status === "success") {
-          isSuccess = true;
-        }
+        await verifyWithPaystack(reference);
       } catch (err) {
-        // network or verification failure
+        req.log.warn({ err }, "paystack verify failed; returning stored status");
       }
-    } else {
-      // Sandbox fallback: mark verified
-      isSuccess = true;
     }
-
-    if (order) {
-      if (isSuccess && order.paymentStatus !== "paid") {
-        await db
-          .update(ordersTable)
-          .set({ paymentStatus: "paid", fulfillmentStatus: "received" })
-          .where(eq(ordersTable.id, order.id));
-
-        await db.insert(auditLogsTable).values({
-          id: `audit-${Date.now()}`,
-          adminName: "Paystack Verification Gateway",
-          action: "paystack_payment_verified",
-          target: reference,
-          category: "finance",
-        });
-      }
-
-      return {
-        success: isSuccess,
-        status: isSuccess ? "paid" : order.paymentStatus,
-        orderId: order.id,
-        reference: order.reference,
-        paystackReference: order.paystackReference,
-        amountNgn: order.totalNgn,
-        vendorName: order.vendorName,
-        customerName: order.customerName,
-      };
-    }
-
-    return {
-      success: isSuccess,
-      status: isSuccess ? "paid" : "unknown",
-      orderId: reference,
-      reference,
-    };
+    return statusResponse(reference, reply);
   });
 
+  /** Simulator checkout completion: owner only, never in production; same transitions as the webhook. */
+  app.post("/v1/payments/simulator/:reference/complete", { preHandler: requireUser() }, async (req, reply) => {
+    if (env.PAYMENTS_MODE !== "simulator" || env.NODE_ENV === "production") {
+      return sendError(reply, "not_found", "Not found.");
+    }
+    const input = parseOrReply(simulatorCompleteInputSchema, req.body, reply);
+    if (!input) return reply;
+    const { reference } = req.params as { reference: string };
+    const found = await orderForPayment(reference, req.user!);
+    if (!found?.owner || found.order.paymentProvider !== "simulator") return sendError(reply, "not_found", "Payment not found.");
+
+    const event = { provider: "simulator" as const, providerEventId: `sim:${reference}` };
+    if (input.outcome === "success") {
+      await markPaid(reference, {
+        ...event,
+        eventType: "charge.success",
+        amountKobo: found.order.totalKobo,
+        currency: found.order.currency,
+      });
+    } else {
+      await markPaymentFailed(reference, { ...event, eventType: "charge.failed" }, "Payment was declined.");
+    }
+    return statusResponse(reference, reply);
+  });
+
+  /**
+   * Paystack webhook (C-5): HMAC-SHA512 of the raw body with PAYSTACK_SECRET_KEY, no fallback secret.
+   * Valid events always get 200 so Paystack stops retrying; duplicates and mismatches are recorded no-ops.
+   */
   app.post("/v1/payments/paystack/webhook", async (req, reply) => {
-    const signature = req.headers["x-paystack-signature"] as string | undefined;
-    const secretKey = process.env.PAYSTACK_SECRET_KEY || "mealhrs_paystack_secret_key_prod";
+    const secret = env.PAYSTACK_SECRET_KEY;
+    if (!secret) {
+      req.log.error("PAYSTACK_SECRET_KEY is not set; rejecting webhook");
+      return sendError(reply, "internal", "Something went wrong. Try again.");
+    }
+    const signature = req.headers["x-paystack-signature"];
+    if (typeof signature !== "string" || !req.rawBody) return sendError(reply, "unauthenticated", "Invalid signature.");
 
-    // 1. Verify HMAC SHA-512 signature in constant-time
-    if (!signature) {
-      return reply.code(401).send({ error: "Missing x-paystack-signature header" });
+    const expected = crypto.createHmac("sha512", secret).update(req.rawBody).digest();
+    const given = Buffer.from(signature, "hex");
+    if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
+      return sendError(reply, "unauthenticated", "Invalid signature.");
     }
 
-    const rawBuffer = (req as any).rawBody as Buffer | undefined;
-    const rawContent = rawBuffer ? rawBuffer.toString("utf-8") : JSON.stringify(req.body);
+    const payload: unknown = req.body;
+    const event = isRecord(payload) && typeof payload.event === "string" ? payload.event : "";
+    const data = isRecord(payload) && isRecord(payload.data) ? payload.data : {};
+    const eventId = `${event}:${String(data.id ?? data.reference ?? "")}`;
 
-    const computedHash = crypto
-      .createHmac("sha512", secretKey)
-      .update(rawContent)
-      .digest("hex");
-
-    let signaturesMatch = false;
-    try {
-      const sigBuf = Buffer.from(signature, "hex");
-      const hashBuf = Buffer.from(computedHash, "hex");
-      signaturesMatch = sigBuf.length === hashBuf.length && crypto.timingSafeEqual(sigBuf, hashBuf);
-    } catch {
-      signaturesMatch = false;
+    if (event === "charge.success" && typeof data.reference === "string" && data.status === "success") {
+      const result = await markPaid(data.reference, {
+        provider: "paystack",
+        providerEventId: eventId,
+        eventType: event,
+        amountKobo: Number.isSafeInteger(data.amount) ? Number(data.amount) : -1, // -1 never matches a total
+        currency: typeof data.currency === "string" ? data.currency : "",
+      });
+      return { received: true, result };
     }
-
-    if (!signaturesMatch) {
-      return reply.code(401).send({ error: "Invalid HMAC signature" });
+    if ((event === "refund.processed" || event === "refund.failed") && data.id !== undefined) {
+      const applied = await applyRefundOutcome(
+        { providerRefundId: String(data.id) },
+        event === "refund.processed" ? "processed" : "failed",
+        { provider: "paystack", providerEventId: eventId, eventType: event },
+      );
+      return { received: true, applied };
     }
-
-    const payload = req.body as any;
-    const db = getDb();
-
-    // 2. Process Paystack charge.success event with replay-attack protection
-    if (payload.event === "charge.success") {
-      const reference = payload.data?.reference;
-      if (reference) {
-        const matches = await db
-          .select()
-          .from(ordersTable)
-          .where(eq(ordersTable.paystackReference, reference));
-
-        const order = matches[0];
-        if (order && order.paymentStatus === "paid") {
-          return { received: true, alreadyProcessed: true };
-        }
-
-        // Update order status in database
-        await db
-          .update(ordersTable)
-          .set({ paymentStatus: "paid" })
-          .where(eq(ordersTable.paystackReference, reference));
-
-        // Audit log NUBAN settlement event
-        await db.insert(auditLogsTable).values({
-          id: `audit-${Date.now()}`,
-          adminName: "Paystack Settlement Gateway",
-          action: "paystack_payment_verified",
-          target: reference,
-          category: "finance",
-        });
-      }
-    }
-
-    return { received: true, event: payload.event };
+    return { received: true };
   });
 }

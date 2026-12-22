@@ -1,49 +1,66 @@
 import type { FastifyInstance } from "fastify";
-import { eq } from "drizzle-orm";
-import {
-  getDb,
-  vendorsTable,
-  dishesTable,
-} from "../db/index";
-import {
-  asVendorId,
-  asDishId,
-  asSocialPostId,
-} from "@mealhrs/domain";
-import { toMenuOffer } from "./catalog-mappers";
+import { and, eq, inArray } from "drizzle-orm";
+import { z } from "zod";
+import { getDb, vendorsTable, dishesTable, vendorDeliveryZonesTable } from "../db/index";
+import { asVendorId, asSocialPostId } from "@mealhrs/domain";
+import { toMenuOffer, toPublicDish, toPublicVendor } from "./catalog-mappers";
+import { parseOrReply } from "../plugins/errors";
+
+type VendorRow = typeof vendorsTable.$inferSelect;
+type DishRow = typeof dishesTable.$inferSelect;
+
+const PAGE_SIZE = 6;
+
+const feedQuery = z.object({
+  mode: z.string().trim().max(32).optional(),
+  areaId: z.string().trim().min(1).max(128).optional(),
+  cursor: z.coerce.number().int().min(0).max(10_000).optional(),
+});
+
+const searchQuery = z.object({
+  query: z.string().trim().max(80).default(""),
+  areaId: z.string().trim().max(128).optional(),
+});
+
+const NO_ENGAGEMENT = { likes: 0, comments: 0, saves: 0 } as const;
 
 export async function discoveryRoutes(app: FastifyInstance) {
-
-  /* -------------------------------------------------------------------------- */
-  /* DISCOVERY & SOCIAL FEED                                                    */
-  /* -------------------------------------------------------------------------- */
-
-  app.get("/v1/discovery/feed", async (req) => {
-    const query = req.query as { mode?: string; areaId?: string; cursor?: string };
+  app.get("/v1/discovery/feed", async (req, reply) => {
+    const query = parseOrReply(feedQuery, req.query, reply);
+    if (!query) return reply;
     const db = getDb();
-    const vendors = await db.select().from(vendorsTable).where(eq(vendorsTable.status, "approved"));
-    const dishes = await db.select().from(dishesTable);
 
-    let filteredVendors = vendors;
+    let vendors: VendorRow[] = [];
     if (query.mode === "following") {
-      filteredVendors = vendors.slice(0, 2);
-    } else if (query.mode === "near_me" && query.areaId === "area-ikeja") {
-      filteredVendors = [];
+      // shortcut: no follows table yet, so nobody follows anyone; add one with the social backend.
+      vendors = [];
+    } else if (query.mode === "near_me" && query.areaId) {
+      const zones: { vendorId: string }[] = await db
+        .select({ vendorId: vendorDeliveryZonesTable.vendorId })
+        .from(vendorDeliveryZonesTable)
+        .where(and(eq(vendorDeliveryZonesTable.areaId, query.areaId), eq(vendorDeliveryZonesTable.enabled, true)));
+      const ids = [...new Set(zones.map((z) => z.vendorId))];
+      vendors = ids.length
+        ? await db.select().from(vendorsTable).where(and(eq(vendorsTable.status, "approved"), inArray(vendorsTable.id, ids)))
+        : [];
+    } else {
+      vendors = await db.select().from(vendorsTable).where(eq(vendorsTable.status, "approved"));
     }
 
-    const start = query.cursor ? Number.parseInt(query.cursor, 10) : 0;
-    const pagedVendors = filteredVendors.slice(start, start + 6);
+    const start = query.cursor ?? 0;
+    const paged = vendors.slice(start, start + PAGE_SIZE);
+    const dishes: DishRow[] = paged.length
+      ? await db.select().from(dishesTable).where(inArray(dishesTable.vendorId, paged.map((v) => v.id)))
+      : [];
 
-    const items = pagedVendors.map((vendor: typeof vendorsTable.$inferSelect) => {
-      const vendorDishes = dishes.filter((d: typeof dishesTable.$inferSelect) => d.vendorId === vendor.id);
-      const featuredDish = vendorDishes[0];
-
+    const items = paged.map((vendor) => {
+      const featuredDish = dishes.find((d) => d.vendorId === vendor.id);
       return {
         post: {
           id: asSocialPostId(`post-${vendor.id}`),
           vendorId: asVendorId(vendor.id),
           caption: vendor.description,
-          publishedAt: new Date().toISOString(),
+          publishedAt: vendor.createdAt.toISOString(),
           media: {
             kind: "image" as const,
             src: featuredDish?.imageUrl || vendor.coverUrl || "/assets/hero-jollof.png",
@@ -51,184 +68,59 @@ export async function discoveryRoutes(app: FastifyInstance) {
             height: 1920,
             alt: `${vendor.name} featured dish`,
           },
-          engagement: { likes: 142, comments: 18, saves: 0 },
+          // No likes/comments backend yet: report zero rather than invented counts.
+          engagement: NO_ENGAGEMENT,
           ...(featuredDish ? { linkedOfferId: `offer-${featuredDish.id}` } : {}),
         },
-        vendor: {
-          id: asVendorId(vendor.id),
-          slug: vendor.slug,
-          name: vendor.name,
-          handle: vendor.handle,
-          description: vendor.description,
-          publicArea: vendor.publicArea,
-          category: vendor.category,
-          verified: vendor.verified,
-          rating: Number(vendor.rating),
-          reviewCount: vendor.reviewCount,
-          avatarUrl: vendor.avatarUrl,
-          coverUrl: vendor.coverUrl,
-          acceptsOrders: vendor.acceptsOrders,
-          fulfillmentModes: JSON.parse(vendor.fulfillmentModes),
-        },
-        dish: featuredDish
-          ? {
-              id: asDishId(featuredDish.id),
-              vendorId: asVendorId(featuredDish.vendorId),
-              name: featuredDish.name,
-              slug: featuredDish.slug,
-              description: featuredDish.description,
-              category: featuredDish.category,
-              imageUrl: featuredDish.imageUrl,
-              allergens: JSON.parse(featuredDish.allergens),
-              optionGroups: JSON.parse(featuredDish.optionGroups),
-            }
-          : undefined,
+        vendor: toPublicVendor(vendor),
+        dish: featuredDish ? toPublicDish(featuredDish) : undefined,
         offer: featuredDish ? toMenuOffer(featuredDish) : undefined,
       };
     });
 
-    const nextCursor = start + items.length < filteredVendors.length ? String(start + items.length) : null;
+    const nextCursor = start + items.length < vendors.length ? String(start + items.length) : null;
     return { items, nextCursor };
   });
 
-  app.get("/v1/discovery/search", async (req) => {
-    const { query = "", areaId = "" } = req.query as { query?: string; areaId?: string };
+  app.get("/v1/discovery/search", async (req, reply) => {
+    const query = parseOrReply(searchQuery, req.query, reply);
+    if (!query) return reply;
     const db = getDb();
-    const vendors = await db.select().from(vendorsTable).where(eq(vendorsTable.status, "approved"));
-    const dishes = await db.select().from(dishesTable);
+    // shortcut: filters in memory over approved vendors; move to SQL ILIKE / full-text search when the catalog grows.
+    const vendors: VendorRow[] = await db.select().from(vendorsTable).where(eq(vendorsTable.status, "approved"));
+    const dishes: DishRow[] = vendors.length
+      ? await db.select().from(dishesTable).where(inArray(dishesTable.vendorId, vendors.map((v) => v.id)))
+      : [];
 
-    const normalized = query.trim().toLowerCase();
+    const normalized = query.query.toLowerCase();
     const matches = (v: string) => v.toLowerCase().includes(normalized);
 
     const matchedVendors = vendors.filter(
-      (v: typeof vendorsTable.$inferSelect) =>
-        matches(v.name) || matches(v.category) || matches(v.description) || matches(v.publicArea)
+      (v) => matches(v.name) || matches(v.category) || matches(v.description) || matches(v.publicArea),
     );
-
-    const matchedDishes = dishes.filter(
-      (d: typeof dishesTable.$inferSelect) =>
-        matches(d.name) || matches(d.category) || matches(d.description)
-    );
-
-    const mealListings = matchedDishes.map((d: typeof dishesTable.$inferSelect) => {
-      const vendor = vendors.find((v: typeof vendorsTable.$inferSelect) => v.id === d.vendorId);
-      return {
-        dish: {
-          id: asDishId(d.id),
-          vendorId: asVendorId(d.vendorId),
-          name: d.name,
-          slug: d.slug,
-          description: d.description,
-          category: d.category,
-          allergens: JSON.parse(d.allergens),
-          optionGroups: JSON.parse(d.optionGroups),
-        },
-        offer: toMenuOffer(d),
-        vendor: vendor
-          ? {
-              id: asVendorId(vendor.id),
-              slug: vendor.slug,
-              name: vendor.name,
-              handle: vendor.handle,
-              description: vendor.description,
-              publicArea: vendor.publicArea,
-              category: vendor.category,
-              verified: vendor.verified,
-              rating: Number(vendor.rating),
-              reviewCount: vendor.reviewCount,
-              avatarUrl: vendor.avatarUrl,
-              coverUrl: vendor.coverUrl,
-              acceptsOrders: vendor.acceptsOrders,
-              fulfillmentModes: JSON.parse(vendor.fulfillmentModes),
-            }
-          : undefined,
-      };
-    });
-
-    const posts = matchedVendors.map((v: typeof vendorsTable.$inferSelect) => ({
-      id: `post-${v.id}`,
-      vendorId: asVendorId(v.id),
-      title: `${v.name} Freshly Cooked`,
-      videoUrl: "/assets/reels/jollof-plating.mp4",
-      caption: v.description,
-      likesCount: 120,
-      commentsCount: 14,
-      timestamp: "Today",
-    }));
+    const matchedDishes = dishes.filter((d) => matches(d.name) || matches(d.category) || matches(d.description));
 
     return {
-      dishes: mealListings,
-      vendors: matchedVendors.map((v: typeof vendorsTable.$inferSelect) => ({
-        id: asVendorId(v.id),
-        slug: v.slug,
-        name: v.name,
-        handle: v.handle,
-        description: v.description,
-        publicArea: v.publicArea,
-        category: v.category,
-        verified: v.verified,
-        rating: Number(v.rating),
-        reviewCount: v.reviewCount,
-        avatarUrl: v.avatarUrl,
-        coverUrl: v.coverUrl,
-        acceptsOrders: v.acceptsOrders,
-        fulfillmentModes: JSON.parse(v.fulfillmentModes),
+      dishes: matchedDishes.map((d) => {
+        const vendor = vendors.find((v) => v.id === d.vendorId);
+        return { dish: toPublicDish(d), offer: toMenuOffer(d), vendor: vendor ? toPublicVendor(vendor) : undefined };
+      }),
+      vendors: matchedVendors.map(toPublicVendor),
+      posts: matchedVendors.map((v) => ({
+        id: `post-${v.id}`,
+        vendorId: asVendorId(v.id),
+        title: v.name,
+        videoUrl: "/assets/reels/jollof-plating.mp4",
+        caption: v.description,
+        likesCount: 0,
+        commentsCount: 0,
+        timestamp: v.createdAt.toISOString(),
       })),
-      posts,
     };
   });
 
-  app.get("/v1/discovery/saved-posts", async () => {
-    const db = getDb();
-    const vendors = await db.select().from(vendorsTable).limit(2);
-    return vendors.map((v: typeof vendorsTable.$inferSelect) => ({
-      post: {
-        id: `post-${v.id}`,
-        vendorId: asVendorId(v.id),
-        title: `${v.name} Daily Feature`,
-        videoUrl: "/assets/reels/jollof-plating.mp4",
-        caption: v.description,
-        likesCount: 215,
-        commentsCount: 30,
-        timestamp: "Yesterday",
-      },
-      vendor: {
-        id: asVendorId(v.id),
-        slug: v.slug,
-        name: v.name,
-        handle: v.handle,
-        description: v.description,
-        publicArea: v.publicArea,
-        category: v.category,
-        verified: v.verified,
-        rating: Number(v.rating),
-        reviewCount: v.reviewCount,
-        avatarUrl: v.avatarUrl,
-        coverUrl: v.coverUrl,
-        acceptsOrders: v.acceptsOrders,
-        fulfillmentModes: JSON.parse(v.fulfillmentModes),
-      },
-    }));
-  });
-
-  app.get("/v1/discovery/followed-vendors", async () => {
-    const db = getDb();
-    const vendors = await db.select().from(vendorsTable).limit(3);
-    return vendors.map((v: typeof vendorsTable.$inferSelect) => ({
-      id: asVendorId(v.id),
-      slug: v.slug,
-      name: v.name,
-      handle: v.handle,
-      description: v.description,
-      publicArea: v.publicArea,
-      category: v.category,
-      verified: v.verified,
-      rating: Number(v.rating),
-      reviewCount: v.reviewCount,
-      avatarUrl: v.avatarUrl,
-      coverUrl: v.coverUrl,
-      acceptsOrders: v.acceptsOrders,
-      fulfillmentModes: JSON.parse(v.fulfillmentModes),
-    }));
-  });
+  // shortcut: there is no saves/follows table yet, so every user (and anonymous visitors) has none.
+  // When added, scope by req.user.id and return [] for anonymous requests.
+  app.get("/v1/discovery/saved-posts", async () => []);
+  app.get("/v1/discovery/followed-vendors", async () => []);
 }

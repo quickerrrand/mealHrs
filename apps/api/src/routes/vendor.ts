@@ -1,5 +1,14 @@
-import type { FastifyInstance } from "fastify";
-import { eq } from "drizzle-orm";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import {
+  asAreaId,
+  asDishId,
+  asMealDropId,
+  asOfferId,
+  asVendorId,
+  type Money,
+} from "@mealhrs/domain";
+import { vendorOrderTransitionInputSchema } from "@mealhrs/contracts";
 import {
   getDb,
   vendorsTable,
@@ -7,254 +16,317 @@ import {
   dishesTable,
   mealDropsTable,
   ordersTable,
+  orderEventsTable,
+  orderItemsTable,
+  ledgerEntriesTable,
+  refundsTable,
+  usersTable,
 } from "../db/index";
-import {
-  asAreaId,
-  asVendorId,
-  asDishId,
-  asOrderId,
-  asMealDropId,
-  asSocialPostId,
-  ngn,
-} from "@mealhrs/domain";
-import { toMenuOffer } from "./catalog-mappers";
+import { env } from "../env";
+import { requireUser } from "../plugins/auth";
+import { parseOrReply, sendError } from "../plugins/errors";
+import { one, sendFailure } from "../services/errors";
+import { applyVendorEvent, koboToMoney, listVendorOrders, toOrderDtos, type OrderDto } from "../services/orders";
+import { parseJsonArray, toMenuOffer, toPublicDish, toPublicVendor } from "./catalog-mappers";
+
+type OrderRow = typeof ordersTable.$inferSelect;
+type DropRow = typeof mealDropsTable.$inferSelect;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const PAYMENT_LABEL: Record<string, string> = { paid: "Paid", refund_pending: "Refund pending", refunded: "Refunded" };
+const OPEN_ORDER = new Set(["pending_vendor", "confirmed", "preparing", "ready"]);
+
+/** The kitchen this request acts for: a vendor's own kitchen, or ?vendorId= for admins. Never a default kitchen. */
+function vendorScope(req: FastifyRequest, reply: FastifyReply): string | null {
+  const user = req.user!;
+  if (user.role === "vendor") {
+    if (user.vendorId) return user.vendorId;
+    sendError(reply, "forbidden", "This account is not linked to a kitchen.");
+    return null;
+  }
+  const { vendorId } = req.query as { vendorId?: unknown };
+  if (typeof vendorId === "string" && vendorId) return vendorId;
+  sendError(reply, "validation_failed", "vendorId is required.");
+  return null;
+}
+
+const maskPhone = (phone: string | null) => (phone ? `${phone.slice(0, 6)}•••${phone.slice(-4)}` : "");
+const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
+
+function toVendorOrder(dto: OrderDto, row: OrderRow, drop: DropRow | undefined) {
+  return {
+    ...dto,
+    customer: { name: row.customerName, phoneMasked: maskPhone(row.customerPhone) },
+    operational: {
+      ageLabel: `Placed ${row.createdAt.toISOString()}`,
+      priority: "normal" as const,
+      paymentLabel: PAYMENT_LABEL[row.paymentStatus] ?? row.paymentStatus,
+      fulfillmentDetail: row.fulfillmentMode === "delivery" ? (row.deliveryAddress ?? "") : "Pickup",
+      contactLabel: "Contact customer",
+      ...(drop
+        ? {
+            mealDrop: {
+              name: drop.title,
+              preparationWindow: drop.batchDate,
+              cutoffLabel: drop.cutoffTime,
+              capacityLabel: `${drop.portionsReserved}/${drop.portionsMax} reserved`,
+              summary: drop.title,
+            },
+          }
+        : {}),
+    },
+  };
+}
+
+async function vendorOrders(vendorId: string) {
+  const rows = await listVendorOrders(vendorId);
+  const dtos = await toOrderDtos(rows, "vendor");
+  const dropIds = [...new Set(rows.map((r) => r.mealDropId).filter((id): id is string => Boolean(id)))];
+  const drops: DropRow[] = dropIds.length ? await getDb().select().from(mealDropsTable).where(inArray(mealDropsTable.id, dropIds)) : [];
+  return rows.map((row, i) => toVendorOrder(one(dtos.slice(i, i + 1)), row, drops.find((d) => d.id === row.mealDropId)));
+}
 
 export async function vendorRoutes(app: FastifyInstance) {
+  /** Own kitchen's paid orders (unpaid checkouts are never shown to kitchens). */
+  app.get("/v1/vendor/orders", { preHandler: requireUser("vendor", "admin") }, async (req, reply) => {
+    const vendorId = vendorScope(req, reply);
+    if (!vendorId) return reply;
+    return vendorOrders(vendorId);
+  });
 
-  /* -------------------------------------------------------------------------- */
-  /* VENDOR PORTAL DASHBOARD                                                    */
-  /* -------------------------------------------------------------------------- */
+  /** Table-driven order transition (H-14); 409 conflict when illegal from the current state. */
+  app.post("/v1/vendor/orders/:id/transition", { preHandler: requireUser("vendor", "admin") }, async (req, reply) => {
+    const input = parseOrReply(vendorOrderTransitionInputSchema, req.body, reply);
+    if (!input) return reply;
+    const { id } = req.params as { id: string };
+    try {
+      return { order: await applyVendorEvent(id, input.event, req.user!) };
+    } catch (err) {
+      return sendFailure(reply, err);
+    }
+  });
 
-  app.get("/v1/vendor/dashboard", async () => {
+  /** Payouts are legal-gated: 403 feature_disabled until FEATURE_PAYOUTS=true. */
+  app.get("/v1/vendor/payouts", { preHandler: requireUser("vendor", "admin") }, async (req, reply) => {
+    if (!env.FEATURE_PAYOUTS) return sendError(reply, "feature_disabled", "Payouts are not available yet.");
+    const vendorId = vendorScope(req, reply);
+    if (!vendorId) return reply;
+    const [row]: { balance: number | string | null }[] = await getDb()
+      .select({
+        balance: sql<number>`coalesce(sum(case when ${ledgerEntriesTable.direction} = 'credit' then ${ledgerEntriesTable.amountKobo} else -${ledgerEntriesTable.amountKobo} end), 0)`,
+      })
+      .from(ledgerEntriesTable)
+      .where(and(eq(ledgerEntriesTable.vendorId, vendorId), inArray(ledgerEntriesTable.account, ["vendor_payable", "tips_payable"])));
+    return { currency: "NGN", payableKobo: Number(row?.balance ?? 0), payouts: [] };
+  });
+
+  /**
+   * Kitchen dashboard scoped to the signed-in vendor (H-14). Every figure is computed from this kitchen's own
+   * orders/ledger, or null when it cannot be known yet (H-5). No verification or payout claims are invented (C-12).
+   */
+  app.get("/v1/vendor/dashboard", { preHandler: requireUser("vendor", "admin") }, async (req, reply) => {
+    const vendorId = vendorScope(req, reply);
+    if (!vendorId) return reply;
     const db = getDb();
-    const vendors = await db.select().from(vendorsTable).where(eq(vendorsTable.id, "vendor-amaka"));
-    const vendor = vendors[0] || (await db.select().from(vendorsTable).limit(1))[0];
-    const dishes = await db.select().from(dishesTable).where(eq(dishesTable.vendorId, vendor.id));
-    const drops = await db.select().from(mealDropsTable).where(eq(mealDropsTable.vendorId, vendor.id));
-    const orders = await db.select().from(ordersTable).where(eq(ordersTable.vendorId, vendor.id));
-    const zones = await db.select().from(vendorDeliveryZonesTable).where(eq(vendorDeliveryZonesTable.vendorId, vendor.id));
+    const [vendor]: (typeof vendorsTable.$inferSelect)[] = await db.select().from(vendorsTable).where(eq(vendorsTable.id, vendorId)).limit(1);
+    if (!vendor) return sendError(reply, "not_found", "Kitchen not found.");
 
-    const vendorEntity = {
-      id: asVendorId(vendor.id),
-      slug: vendor.slug,
-      name: vendor.name,
-      handle: vendor.handle,
-      description: vendor.description,
-      publicArea: vendor.publicArea,
-      category: vendor.category,
-      verified: vendor.verified,
-      rating: Number(vendor.rating),
-      reviewCount: vendor.reviewCount,
-      avatarUrl: vendor.avatarUrl,
-      coverUrl: vendor.coverUrl,
-      acceptsOrders: vendor.acceptsOrders,
-      fulfillmentModes: JSON.parse(vendor.fulfillmentModes),
-    };
+    const [dishes, drops, zones, team, refunds]: [
+      (typeof dishesTable.$inferSelect)[],
+      DropRow[],
+      (typeof vendorDeliveryZonesTable.$inferSelect)[],
+      (typeof usersTable.$inferSelect)[],
+      { amountKobo: number }[],
+    ] = await Promise.all([
+      db.select().from(dishesTable).where(eq(dishesTable.vendorId, vendorId)),
+      db.select().from(mealDropsTable).where(eq(mealDropsTable.vendorId, vendorId)),
+      db.select().from(vendorDeliveryZonesTable).where(eq(vendorDeliveryZonesTable.vendorId, vendorId)),
+      db.select().from(usersTable).where(eq(usersTable.vendorId, vendorId)),
+      db
+        .select({ amountKobo: refundsTable.amountKobo })
+        .from(refundsTable)
+        .innerJoin(ordersTable, eq(refundsTable.orderId, ordersTable.id))
+        .where(and(eq(ordersTable.vendorId, vendorId), eq(refundsTable.status, "processed"))),
+    ]);
+    const rows = await listVendorOrders(vendorId);
+    const orders = await vendorOrders(vendorId);
+    const items: (typeof orderItemsTable.$inferSelect)[] = rows.length
+      ? await db.select().from(orderItemsTable).where(inArray(orderItemsTable.orderId, rows.map((r) => r.id)))
+      : [];
+    const recentEvents: (typeof orderEventsTable.$inferSelect)[] = rows.length
+      ? await db
+          .select()
+          .from(orderEventsTable)
+          .where(inArray(orderEventsTable.orderId, rows.map((r) => r.id)))
+          .orderBy(desc(orderEventsTable.createdAt))
+          .limit(5)
+      : [];
 
-    const menu = dishes.map((d: typeof dishesTable.$inferSelect) => ({
-      dish: {
-        id: asDishId(d.id),
-        vendorId: asVendorId(d.vendorId),
-        name: d.name,
-        slug: d.slug,
-        description: d.description,
-        category: d.category,
-        allergens: JSON.parse(d.allergens),
-        optionGroups: JSON.parse(d.optionGroups),
-      },
-      offer: toMenuOffer(d),
-    }));
+    const now = Date.now();
+    const week = rows.filter((r) => now - r.createdAt.getTime() < 7 * DAY_MS);
+    const today = rows.filter((r) => r.createdAt.toDateString() === new Date(now).toDateString());
+    const customerCounts = new Map<string, OrderRow[]>();
+    for (const r of rows) customerCounts.set(r.customerId, [...(customerCounts.get(r.customerId) ?? []), r]);
+    const decided = rows.filter((r) => r.orderStatus !== "pending_vendor");
+    const accepted = decided.filter((r) => r.orderStatus !== "cancelled");
+    const dishQty = new Map<string, number>();
+    for (const i of items) dishQty.set(i.name, (dishQty.get(i.name) ?? 0) + i.quantity);
+    const topMeal = [...dishQty.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+    const areaCounts = new Map<string, number>();
+    for (const r of week) if (r.areaId) areaCounts.set(r.areaId, (areaCounts.get(r.areaId) ?? 0) + 1);
+    const modes = parseJsonArray<string>(vendor.fulfillmentModes);
+    const upcoming = drops
+      .filter((d) => d.status === "open" && d.cutoffAt && d.cutoffAt.getTime() > now)
+      .sort((a, b) => (a.cutoffAt?.getTime() ?? 0) - (b.cutoffAt?.getTime() ?? 0));
+    const null$ = null as Money | null; // figures we cannot compute yet (H-5): shown as "Not available yet"
+
+    const completed: ("profile" | "fulfillment" | "payout_preview" | "first_menu")[] = ["profile"];
+    if (zones.some((z) => z.enabled) || modes.includes("pickup")) completed.push("fulfillment");
+    if (vendor.accountNumber) completed.push("payout_preview");
+    if (dishes.length > 0) completed.push("first_menu");
 
     return {
-      vendor: vendorEntity,
+      vendor: toPublicVendor(vendor),
       onboarding: {
-        status: "ready",
-        completedSteps: ["profile", "fulfillment", "payout_preview", "first_menu"],
-        nextStep: "Your kitchen is ready to receive orders.",
+        status: completed.length === 4 ? "ready" : "in_progress",
+        completedSteps: completed,
+        nextStep: completed.length === 4 ? "Your kitchen setup is complete." : "Finish your kitchen setup.",
       },
       verification: {
-        status: "approved",
-        accountVerified: true,
-        businessReviewed: true,
-        foodSafetyCertified: true,
-        reviewerNote: "Verified CAC RC-1849201 and NUBAN ledger account with Access Bank.",
+        status: vendor.status === "approved" ? "approved" : vendor.status === "pending_review" ? "pending_review" : "needs_info",
+        accountVerified: false, // no bank-account verification exists yet
+        businessReviewed: vendor.status === "approved",
+        foodSafetyCertified: vendor.hygieneCertVerifiedAt !== null,
+        reviewerNote: "",
         documents: [
-          { id: "doc-id", label: "Owner identity (NIN / BVN match)", detail: "Matched to Amaka Okafor", status: "verified" },
-          { id: "doc-phone", label: "Verified Nigerian contact number", detail: "+234 803 219 4481", status: "verified" },
-          { id: "doc-payout", label: "Payout bank account verification", detail: "Access Bank •••• 6789", status: "verified" },
+          ...(vendor.hygieneCertNumber
+            ? [{ id: "doc-hygiene", label: "Hygiene certificate", detail: vendor.hygieneCertNumber, status: vendor.hygieneCertVerifiedAt ? ("verified" as const) : ("submitted" as const) }]
+            : []),
         ],
       },
       overview: {
-        todaySales: ngn(28650),
-        openImmediateOrders: orders.length,
-        upcomingMealDrops: drops.length,
-        activePosts: 1,
-        outstandingDeliveries: 1,
-        nextCutoffLabel: "Sunday Party Jollof · Batch prep 11:30 AM",
-        recentActivity: [
-          { id: "act-1", title: "Order MH-20481 preparing", detail: "Teni Adebayo · 1× Smoky Jollof", timeLabel: "14 min ago" },
-        ],
+        todaySales: koboToMoney(sum(today.map((r) => r.subtotalKobo))),
+        openImmediateOrders: rows.filter((r) => r.orderingMode === "immediate" && OPEN_ORDER.has(r.orderStatus)).length,
+        upcomingMealDrops: upcoming.length,
+        activePosts: 0,
+        outstandingDeliveries: rows.filter((r) => r.fulfillmentMode === "delivery" && ["ready_for_dispatch", "out_for_delivery"].includes(r.fulfillmentStatus)).length,
+        nextCutoffLabel: upcoming[0] ? `${upcoming[0].title} · ${upcoming[0].cutoffTime}` : "",
+        recentActivity: recentEvents.map((e) => ({
+          id: e.id,
+          title: `${rows.find((r) => r.id === e.orderId)?.reference ?? "Order"} · ${e.type.replace(/_/g, " ")}`,
+          detail: e.detail,
+          timeLabel: e.createdAt.toISOString(),
+        })),
       },
-      immediateOrders: orders.map((o: typeof ordersTable.$inferSelect) => ({
-        id: asOrderId(o.id),
-        reference: o.reference,
-        vendorId: asVendorId(o.vendorId),
-        vendorName: o.vendorName,
-        orderingMode: "immediate" as const,
-        fulfillmentMode: o.fulfillmentMode as any,
-        items: JSON.parse(o.items),
-        paymentStatus: o.paymentStatus as any,
-        orderStatus: "confirmed" as const,
-        fulfillmentStatus: o.fulfillmentStatus as any,
-        fulfillmentWindow: "35–50 min",
-        subtotal: ngn(o.subtotalNgn),
-        deliveryFee: ngn(o.deliveryFeeNgn),
-        serviceFee: ngn(o.packagingFeeNgn),
-        total: ngn(o.totalNgn),
-        createdAt: o.createdAt.toISOString(),
-        customer: { name: o.customerName, phoneMasked: "+234 80••• 4567" },
-        operational: {
-          ageLabel: "Placed 15 min ago",
-          priority: "normal" as const,
-          paymentLabel: "Paid via Paystack",
-          fulfillmentDetail: o.deliveryAddress,
-          contactLabel: "Contact customer",
-        },
-        events: [{ label: "Order received", occurredAt: "10:15 AM", detail: "Kitchen confirmed ticket." }],
-      })),
-      mealDropOrders: [],
-      menu,
-      mealDrops: drops.map((drop: typeof mealDropsTable.$inferSelect) => ({
+      immediateOrders: orders.filter((o) => o.orderingMode === "immediate"),
+      mealDropOrders: orders.filter((o) => o.orderingMode === "meal_drop"),
+      menu: dishes.map((d) => ({ dish: toPublicDish(d), offer: toMenuOffer(d) })),
+      mealDrops: drops.map((drop) => ({
         id: asMealDropId(drop.id),
         vendorId: asVendorId(drop.vendorId),
         name: drop.title,
         summary: drop.title,
         scheduledDate: drop.batchDate,
-        orderCutoff: drop.cutoffTime,
-        fulfillmentWindow: drop.batchDate + ", 1:00–4:00 PM",
+        orderCutoff: drop.cutoffAt?.toISOString() ?? drop.cutoffTime,
+        fulfillmentWindow: drop.batchDate,
         totalPortions: drop.portionsMax,
         reservedPortions: drop.portionsReserved,
         status: drop.status,
-        imageUrl: "/assets/hero-jollof.png",
-        items: [{ offerId: `offer-${drop.dishId}`, dishId: asDishId(drop.dishId), quantityLimit: 4 }],
+        imageUrl: dishes.find((d) => d.id === drop.dishId)?.imageUrl ?? "",
+        items: [{ offerId: asOfferId(`offer-${drop.dishId}`), dishId: asDishId(drop.dishId), quantityLimit: drop.maxPerOrder }],
       })),
-      posts: [
-        {
-          id: `post-${vendor.id}`,
-          vendorId: asVendorId(vendor.id),
-          title: `${vendor.name} Special Batch`,
-          videoUrl: "/assets/reels/jollof-plating.mp4",
-          caption: vendor.description,
-          likesCount: 142,
-          commentsCount: 18,
-          timestamp: "2 hours ago",
-        },
-      ],
+      posts: [],
       postInsights: [],
-      deliveryZones: (zones.length > 0 ? zones : [
-        { areaId: "area-ikotun", deliveryFeeNgn: 1200, estimate: "35–50 min", minimumOrderNgn: 2500, enabled: true },
-        { areaId: "area-surulere", deliveryFeeNgn: 1500, estimate: "40–55 min", minimumOrderNgn: 3000, enabled: true },
-      ]).map((z: any) => ({
+      deliveryZones: zones.map((z) => ({
         areaId: asAreaId(z.areaId),
-        name: z.areaId === "area-ikotun" ? "Ikotun" : z.areaId === "area-surulere" ? "Surulere" : z.areaId,
+        name: z.name,
         enabled: z.enabled,
-        deliveryFee: ngn(z.deliveryFeeNgn),
+        deliveryFee: koboToMoney(z.deliveryFeeNgn * 100),
         estimate: z.estimate,
-        minimumOrder: ngn(z.minimumOrderNgn),
-        immediateEnabled: true,
-        scheduledEnabled: true,
+        minimumOrder: koboToMoney(z.minimumOrderNgn * 100),
+        immediateEnabled: z.immediateEnabled,
+        scheduledEnabled: z.scheduledEnabled,
       })),
       pickupSettings: {
-        mode: "both" as const,
+        mode: modes.includes("delivery") && modes.includes("pickup") ? "both" : modes.includes("pickup") ? "pickup" : "delivery",
         addressNote: "Shared privately only after an eligible pickup order is confirmed.",
-        windowNote: "Daily 11:00 AM–7:30 PM",
-        pickupAddress: "14 Adeola Odeku St, Victoria Island, Lagos",
-        landmark: "Beside Silverbird Galleria",
+        windowNote: "",
+        ...(vendor.kitchenAddress ? { pickupAddress: vendor.kitchenAddress } : {}),
       },
+      // shortcut: operating hours/settings have no table yet; these are editable defaults, not stored facts.
       operatingSchedule: {
-        weeklyHours: [
-          { day: "Monday", open: true, openTime: "10:00", closeTime: "20:00" },
-          { day: "Tuesday", open: true, openTime: "10:00", closeTime: "20:00" },
-          { day: "Wednesday", open: true, openTime: "10:00", closeTime: "20:00" },
-          { day: "Thursday", open: true, openTime: "10:00", closeTime: "20:00" },
-          { day: "Friday", open: true, openTime: "10:00", closeTime: "21:00" },
-          { day: "Saturday", open: true, openTime: "11:00", closeTime: "21:00" },
-          { day: "Sunday", open: true, openTime: "12:00", closeTime: "18:00" },
-        ],
-        maxSimultaneousOrders: 12,
+        weeklyHours: [],
+        maxSimultaneousOrders: 0,
         pauseImmediate: !vendor.acceptsOrders,
         pausePreorders: false,
         specialClosureNote: "",
       },
-      customers: [
-        {
-          id: "cust-teni",
-          name: "Teni Adebayo",
-          area: "Ikotun",
-          orderCount: orders.length || 1,
-          lastOrderAt: "Today, 12:31 PM",
-          totalSpent: ngn(42600),
-          favoriteDish: "Jollof Rice & Chicken",
-          isFollower: true,
-          lastFeedback: "“Carefully prepared, well packed and exactly as described.”",
-          note: "Prefers plantain packed separately.",
-        },
-      ],
-      teamMembers: [
-        { id: "tm-amaka", name: vendor.name, email: "amaka@amakaskitchen.example", role: "owner" as const, status: "active" as const },
-      ],
+      customers: [...customerCounts.values()].map((list) => ({
+        id: one(list).customerId,
+        name: one(list).customerName,
+        area: "",
+        orderCount: list.length,
+        lastOrderAt: one(list).createdAt.toISOString(),
+        totalSpent: koboToMoney(sum(list.map((r) => r.subtotalKobo))),
+        favoriteDish: "",
+        isFollower: false,
+      })),
+      teamMembers: team.map((u) => ({ id: u.id, name: u.name, email: u.email ?? "", role: "owner" as const, status: "active" as const })),
       earnings: {
-        periodLabel: "This week",
-        grossSales: ngn(orders.reduce((sum: number, o: typeof ordersTable.$inferSelect) => sum + o.totalNgn, 28650)),
-        platformFees: ngn(1432),
-        processingFees: ngn(500),
-        adjustments: ngn(0),
-        refunds: ngn(0),
-        collectedAmount: ngn(26718),
-        pendingPayoutAmount: ngn(26718),
-        previewBalance: ngn(26718),
-        note: "Settled securely through Paystack NUBAN transfers.",
+        periodLabel: "Last 7 days",
+        grossSales: koboToMoney(sum(week.map((r) => r.subtotalKobo))),
+        platformFees: koboToMoney(0), // no commission is deducted from kitchens today
+        processingFees: null$,
+        adjustments: koboToMoney(0),
+        refunds: koboToMoney(sum(refunds.map((r) => Number(r.amountKobo)))),
+        collectedAmount: null$,
+        pendingPayoutAmount: null$,
+        previewBalance: null$,
+        note: "Payouts are not available yet.",
       },
-      transactions: orders.map((o: typeof ordersTable.$inferSelect, idx: number) => ({
-        id: `txn-${idx + 1}`,
+      transactions: rows.map((o) => ({
+        id: o.id,
         reference: o.reference,
-        dateLabel: o.createdAt.toLocaleTimeString(),
-        gross: ngn(o.totalNgn),
-        commission: ngn(Math.round(o.totalNgn * 0.05)),
-        processingFee: ngn(Math.round(o.totalNgn * 0.015)),
-        net: ngn(Math.round(o.totalNgn * 0.935)),
-        status: o.paymentStatus === "paid" ? ("settled" as const) : ("pending_payout" as const),
+        dateLabel: o.createdAt.toISOString(),
+        gross: koboToMoney(o.subtotalKobo),
+        commission: null$,
+        processingFee: null$,
+        net: null$,
+        status: "pending_payout" as const,
       })),
       payoutAccount: {
-        bankName: vendor.bankName ?? "Guaranty Trust Bank (GTBank)",
-        accountNumberMasked: vendor.accountNumber ? `•••• ${vendor.accountNumber.slice(-4)}` : "•••• 4821",
-        accountName: vendor.accountName ?? `${vendor.name} Kitchen Ventures`,
-        settlementSchedule: "Next business day (T+1 via Paystack)",
-        verified: true,
+        bankName: vendor.bankName ?? "",
+        accountNumberMasked: vendor.accountNumber ? `•••• ${vendor.accountNumber.slice(-4)}` : "",
+        accountName: vendor.accountName ?? "",
+        settlementSchedule: "Not available yet",
+        verified: false,
       },
       analytics: {
         periodLabel: "Last 7 days",
-        orderCount: orders.length || 1,
-        immediateOrdersCount: orders.length || 1,
-        mealDropOrdersCount: drops.length,
-        repeatCustomerRate: 34,
-        averageOrderValue: ngn(orders.length ? Math.round(orders.reduce((sum: number, o: typeof ordersTable.$inferSelect) => sum + o.totalNgn, 0) / orders.length) : 4200),
-        acceptanceRate: 98,
-        completionRate: 96,
-        topMeal: dishes[0]?.name ?? "Jollof Rice & Chicken",
-        busyWindow: "12:00–2:00 PM",
-        weeklyActivity: [
-          { label: "Mon", value: 54 },
-          { label: "Tue", value: 38 },
-          { label: "Wed", value: 70 },
-          { label: "Thu", value: 61 },
-          { label: "Fri", value: 88 },
-          { label: "Sat", value: 100 },
-          { label: "Sun", value: 78 },
-        ],
-        topAreas: [
-          { name: "Ikotun", orders: orders.length || 1 },
-        ],
+        orderCount: week.length,
+        immediateOrdersCount: week.filter((r) => r.orderingMode === "immediate").length,
+        mealDropOrdersCount: week.filter((r) => r.orderingMode === "meal_drop").length,
+        repeatCustomerRate: customerCounts.size
+          ? Math.round((100 * [...customerCounts.values()].filter((l) => l.length > 1).length) / customerCounts.size)
+          : null,
+        averageOrderValue: week.length ? koboToMoney(Math.round(sum(week.map((r) => r.subtotalKobo)) / week.length)) : null$,
+        acceptanceRate: decided.length ? Math.round((100 * accepted.length) / decided.length) : null,
+        completionRate: accepted.length
+          ? Math.round((100 * accepted.filter((r) => r.fulfillmentStatus === "delivered").length) / accepted.length)
+          : null,
+        topMeal,
+        busyWindow: null,
+        weeklyActivity: Array.from({ length: 7 }, (_, i) => {
+          const day = new Date(now - (6 - i) * DAY_MS);
+          return {
+            label: day.toLocaleDateString("en-NG", { weekday: "short" }),
+            value: rows.filter((r) => r.createdAt.toDateString() === day.toDateString()).length,
+          };
+        }),
+        topAreas: [...areaCounts.entries()].map(([areaId, count]) => ({
+          name: zones.find((z) => z.areaId === areaId)?.name ?? areaId,
+          orders: count,
+        })),
       },
       storefront: {
         displayName: vendor.name,
@@ -263,46 +335,25 @@ export async function vendorRoutes(app: FastifyInstance) {
         category: vendor.category,
         description: vendor.description,
         publicArea: vendor.publicArea,
-        orderingHoursLabel: "Mon–Sat 10:00 AM–8:00 PM · Sun 12:00–6:00 PM",
-        instagramHandle: "@amakaskitchen.ng",
-        contactPhone: "+234 803 000 1190",
+        orderingHoursLabel: "",
+        instagramHandle: "",
+        contactPhone: "",
         accentPreset: "herb" as const,
         acceptsOrders: vendor.acceptsOrders,
         coverUrl: vendor.coverUrl,
-        avatarUrl: vendor.avatarUrl || "/assets/approved-reels-reference.png",
-        announcementNotice: "Weekend party jollof pre-orders close every Friday at 6:00 PM.",
-        announcementEnabled: true,
-        specialtyTags: ["100% Homemade", "Halal", "Party Catering", "No MSG"],
-        whatsAppPhone: "+234 803 000 1190",
+        avatarUrl: vendor.avatarUrl,
+        announcementEnabled: false,
+        specialtyTags: [],
       },
       settings: {
         orderNotifications: true,
         mealDropReminders: true,
-        defaultPreparationEstimate: "25–35 min",
-        supportEmail: "support@mealhrs.example",
+        defaultPreparationEstimate: "",
+        supportEmail: "",
         autoAcceptOrders: false,
-        whatsAppNotifications: true,
-        smsNotifications: true,
-        emailDigest: true,
       },
-      notifications: [
-        {
-          id: "vn-1",
-          category: "order" as const,
-          title: orders.length > 0 ? `Order ${orders[0].reference} confirmed` : "Kitchen ready for orders",
-          detail: orders.length > 0 ? `${orders[0].customerName} · ${orders[0].fulfillmentMode}` : "Your menu is live.",
-          timeLabel: "14 min ago",
-          unread: true,
-          href: "/vendor/orders",
-        },
-      ],
-      contentDrafts: [
-        {
-          id: asSocialPostId("draft-special"),
-          caption: "Fresh hot batch coming out of the kitchen.",
-          status: "draft" as const,
-        },
-      ],
+      notifications: [],
+      contentDrafts: [],
     };
   });
 }

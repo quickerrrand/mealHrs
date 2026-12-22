@@ -4,6 +4,7 @@ import { PGlite } from "@electric-sql/pglite";
 import pg from "pg";
 import * as schema from "./schema";
 import path from "node:path";
+import { env } from "../env";
 
 const { Pool } = pg;
 
@@ -13,17 +14,24 @@ let underlyingPglite: PGlite | null = null;
 export function getDb() {
   if (cachedDb) return cachedDb;
 
-  const dbUrl = process.env.DATABASE_URL;
-
-  if (dbUrl && !dbUrl.includes("localhost:5432/postgres")) {
-    const pool = new Pool({ connectionString: dbUrl });
+  // Tests always use in-memory PGlite, whatever DATABASE_URL says (H-10).
+  if (env.DATABASE_URL && env.NODE_ENV !== "test") {
+    const pool = new Pool({
+      connectionString: env.DATABASE_URL,
+      max: 10,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 5_000,
+      ...(env.DATABASE_SSL ? { ssl: { rejectUnauthorized: true } } : {}),
+    });
     cachedDb = drizzlePg(pool, { schema });
     return cachedDb;
   }
 
-  // Use embedded PostgreSQL engine for reliable zero-dependency local dev/tests
-  // In tests, use memory-isolated PGlite to prevent disk-lock contention across parallel test workers
-  if (process.env.NODE_ENV === "test") {
+  // H-11: never fall back to an on-disk embedded database in production.
+  if (env.NODE_ENV === "production") throw new Error("DATABASE_URL is required in production.");
+
+  // Embedded PGlite for zero-dependency local dev; tests get an isolated in-memory instance.
+  if (env.NODE_ENV === "test") {
     underlyingPglite = new PGlite();
   } else {
     const dataDir = path.resolve(process.cwd(), ".pgdata");

@@ -2,12 +2,11 @@ import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import {
   getDb,
-  vendorDeliveryZonesTable,
   coverageHubsTable,
 } from "../db/index";
-import {
-  asAreaId,
-} from "@mealhrs/domain";
+import { asAreaId, asVendorId, ngn } from "@mealhrs/domain";
+import { sendError } from "../plugins/errors";
+import { resolveEligibility } from "../services/eligibility";
 
 export async function deliveryRoutes(app: FastifyInstance) {
 
@@ -28,56 +27,22 @@ export async function deliveryRoutes(app: FastifyInstance) {
     }));
   });
 
-  app.get("/v1/delivery/eligibility", async (req) => {
-    const { vendorId, areaId } = req.query as { vendorId: string; areaId: string };
-    const db = getDb();
-
-    // Check specific vendor delivery zone rule
-    const zones = await db
-      .select()
-      .from(vendorDeliveryZonesTable)
-      .where(eq(vendorDeliveryZonesTable.vendorId, vendorId));
-
-    const zone = zones.find(
-      (z: typeof vendorDeliveryZonesTable.$inferSelect) => z.areaId === areaId && z.enabled
-    );
-
-    if (zone) {
-      return {
-        status: "eligible",
-        vendorId,
-        areaId,
-        deliveryFee: { amount: zone.deliveryFeeNgn, currency: "NGN" },
-        estimate: zone.estimate,
-      };
+  /** One DB-only rule shared with the checkout quote (H-13); no zone means outside_area. */
+  app.get("/v1/delivery/eligibility", async (req, reply) => {
+    const { vendorId, areaId } = req.query as { vendorId?: unknown; areaId?: unknown };
+    if (typeof vendorId !== "string" || !vendorId || typeof areaId !== "string" || !areaId) {
+      return sendError(reply, "validation_failed", "vendorId and areaId are required.");
     }
-
-    if (vendorId === "vendor-butter-crumb") {
-      return {
-        status: "pickup_only",
-        vendorId,
-        areaId,
-        pickupWindow: "Saturday, 9:00 AM–12:00 PM",
-        reason: "This bakery drop is pickup only.",
-      };
+    const ids = { vendorId: asVendorId(vendorId), areaId: asAreaId(areaId) };
+    const result = await resolveEligibility(vendorId, areaId, "delivery");
+    if (result.status === "eligible") {
+      return { status: "eligible", ...ids, deliveryFee: ngn(result.deliveryFeeKobo / 100), estimate: result.estimate ?? "" };
     }
-
-    if (areaId === "area-ikeja" || zones.length === 0) {
-      return {
-        status: "outside_area",
-        vendorId,
-        areaId,
-        reason: "This kitchen does not deliver to this area yet.",
-      };
+    const pickup = result.status === "mode_unavailable" ? await resolveEligibility(vendorId, areaId, "pickup") : null;
+    if (pickup?.status === "eligible") {
+      return { status: "pickup_only", ...ids, pickupWindow: "", reason: "This kitchen offers pickup only." };
     }
-
-    // Default eligible fallback
-    return {
-      status: "eligible",
-      vendorId,
-      areaId,
-      deliveryFee: { amount: 1200, currency: "NGN" },
-      estimate: "35–50 min",
-    };
+    const status = result.status === "outside_area" ? "outside_area" : "delivery_paused";
+    return { status, ...ids, reason: result.reason ?? "Delivery is not available." };
   });
 }

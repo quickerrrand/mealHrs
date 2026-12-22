@@ -37,7 +37,7 @@ describe("auth plugin", () => {
       role: "vendor",
       vendorId: "vendor-amaka",
       name: "Amaka Eze",
-      phone: "+2348095550101",
+      phone: "+2348000000005",
     });
   });
 

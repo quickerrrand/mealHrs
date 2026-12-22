@@ -17,7 +17,17 @@ export const auditLogsTable = pgTable("audit_logs", {
   action: text("action").notNull(),
   target: text("target").notNull(),
   category: text("category").notNull(),
-  timestamp: timestamp("timestamp").defaultNow().notNull(),
+  // Append-only: a trigger rejects UPDATE/DELETE (0004).
+  timestamp: timestamp("timestamp", { withTimezone: true }).defaultNow().notNull(),
+  actorUserId: varchar("actor_user_id", { length: 128 }),
+});
+
+export const platformFlagsTable = pgTable("platform_flags", {
+  key: text("key").primaryKey(), // 'checkout_frozen'
+  enabled: boolean("enabled").notNull().default(false),
+  reason: text("reason"),
+  updatedBy: varchar("updated_by", { length: 128 }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
 // Auth sessions: only sha256(token) is stored (0001_sessions.sql).

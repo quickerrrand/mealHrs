@@ -1,185 +1,307 @@
 import type { FastifyInstance } from "fastify";
 import { desc } from "drizzle-orm";
+import { z } from "zod";
+import {
+  asAreaId,
+  asMealDropId,
+  asOfferId,
+  asDishId,
+  asOrderId,
+  asSocialPostId,
+  asVendorId,
+  ngn,
+  type AdminAuditEntry,
+  type AdminDashboardSnapshot,
+  type AdminDeliveryZone,
+  type MealDrop,
+  type Order,
+} from "@mealhrs/domain";
+import { killswitchInputSchema } from "@mealhrs/contracts";
 import {
   getDb,
   usersTable,
   vendorsTable,
+  dishesTable,
+  mealDropsTable,
   ordersTable,
+  orderItemsTable,
+  orderEventsTable,
   coverageHubsTable,
   auditLogsTable,
 } from "../db/index";
-import {
-  asAreaId,
-  asVendorId,
-  asOrderId,
-  ngn,
-} from "@mealhrs/domain";
-import { platformKillswitch } from "../platform-state";
+import { env } from "../env";
+import { requireUser } from "../plugins/auth";
+import { parseOrReply } from "../plugins/errors";
+import { getPlatformStatus, setCheckoutFrozen } from "../platform-state";
+import { toMenuOffer, toPublicDish, toPublicVendor } from "./catalog-mappers";
+
+type UserRow = typeof usersTable.$inferSelect;
+type VendorRow = typeof vendorsTable.$inferSelect;
+type DishRow = typeof dishesTable.$inferSelect;
+type DropRow = typeof mealDropsTable.$inferSelect;
+type OrderRow = typeof ordersTable.$inferSelect;
+type HubRow = typeof coverageHubsTable.$inferSelect;
+type LogRow = typeof auditLogsTable.$inferSelect;
+
+/* ------------------------------- Masking (C-2) ------------------------------- */
+
+/** "0123456789" → "••••6789". Admin lists never carry full account numbers. */
+export const maskAccountNumber = (value: string | null) => (value ? `••••${value.slice(-4)}` : "");
+/** "+2348000000001" → "+234•••••••0001". */
+export const maskPhone = (value: string | null) =>
+  value ? `${value.slice(0, 4)}${"•".repeat(Math.max(0, value.length - 8))}${value.slice(-4)}` : "";
+/** "teni@example.com" → "t•••@example.com". */
+export const maskEmail = (value: string | null) => {
+  if (!value) return "";
+  const at = value.indexOf("@");
+  return at > 0 ? `${value[0]}•••${value.slice(at)}` : "•••";
+};
+
+/* --------------------------------- Mappers --------------------------------- */
+
+const vendorStatus = z.enum(["approved", "pending_review", "paused"]);
+const demand = z.enum(["high", "steady", "low"]);
+const auditCategory = z.enum(["vendor", "dispute", "order", "delivery", "finance", "settings", "security"]);
+const PAID = new Set(["paid", "refund_pending", "refunded"]);
+
+const DROP_STATUS: Record<string, MealDrop["status"]> = {
+  scheduled: "upcoming",
+  open: "open",
+  locked: "sold_out",
+  completed: "cutoff_passed",
+  cancelled: "cancelled",
+};
+
+function toDomainMealDrop(drop: DropRow): MealDrop {
+  return {
+    id: asMealDropId(drop.id),
+    vendorId: asVendorId(drop.vendorId),
+    slug: drop.id,
+    name: drop.title,
+    description: drop.title,
+    imageUrl: "/assets/hero-jollof.png",
+    timezone: "Africa/Lagos",
+    cutoffAt: drop.cutoffTime,
+    fulfillmentDate: drop.batchDate,
+    fulfillmentWindow: `${drop.batchDate}, 1:00–4:00 PM`,
+    status: DROP_STATUS[drop.status] ?? "upcoming",
+    capacity: drop.portionsMax,
+    remainingCapacity: Math.max(0, drop.portionsMax - drop.portionsReserved),
+    items: [{ offerId: asOfferId(`offer-${drop.dishId}`), dishId: asDishId(drop.dishId), quantityLimit: 4 }],
+  };
+}
+
+type ItemRow = typeof orderItemsTable.$inferSelect;
+type EventRow = typeof orderEventsTable.$inferSelect;
+const naira = (kobo: number) => ngn(kobo / 100);
+
+// shortcut: local mapper; switch to a shared order mapper if the money services export one.
+function toAdminOrder(o: OrderRow, items: ItemRow[], events: EventRow[]): Order {
+  return {
+    id: asOrderId(o.id),
+    reference: o.reference,
+    vendorId: asVendorId(o.vendorId),
+    vendorName: o.vendorName,
+    orderingMode: o.orderingMode,
+    fulfillmentMode: o.fulfillmentMode,
+    items: items.map((item) => ({
+      id: item.id,
+      dishId: asDishId(item.dishId ?? ""),
+      offerId: asOfferId(item.offerId ?? ""),
+      name: item.name,
+      imageUrl: item.imageUrl,
+      unitPrice: naira(item.unitKobo),
+      quantity: item.quantity,
+      selectedOptions: item.options.map((opt) => ({ name: opt.name, value: opt.value, priceDelta: naira(opt.priceDeltaKobo) })),
+    })),
+    paymentStatus: o.paymentStatus,
+    orderStatus: o.orderStatus,
+    fulfillmentStatus: o.fulfillmentStatus,
+    fulfillmentWindow: o.fulfillmentWindow,
+    subtotal: naira(o.subtotalKobo),
+    deliveryFee: naira(o.deliveryFeeKobo),
+    serviceFee: naira(o.serviceFeeKobo),
+    total: naira(o.totalKobo),
+    createdAt: o.createdAt.toISOString(),
+    events: events.map((e) => ({ label: e.type, occurredAt: e.createdAt.toISOString(), detail: e.detail })),
+  };
+}
+
+const toZone = (h: HubRow): AdminDeliveryZone => ({
+  areaId: asAreaId(h.areaId),
+  name: h.name,
+  state: h.state,
+  enabled: h.enabled,
+  activeVendors: h.activeVendors,
+  customerDemand: demand.catch("steady").parse(h.customerDemand),
+  isAutoDiscovered: h.isAutoDiscovered,
+});
+
+const toAuditEntry = (l: LogRow): AdminAuditEntry => ({
+  id: l.id,
+  actor: l.adminName,
+  action: l.action,
+  target: l.target,
+  occurredAt: l.timestamp.toISOString(),
+  preview: false,
+  category: auditCategory.optional().catch(undefined).parse(l.category),
+});
+
+const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
+
+/** Extra, typed beyond the domain snapshot: real feature flags from env (C-9). */
+export type AdminDashboardResponse = AdminDashboardSnapshot & {
+  flags: { payouts: boolean; restrictedGoods: boolean; paymentsMode: "paystack" | "simulator" | "disabled" };
+};
 
 export async function adminRoutes(app: FastifyInstance) {
+  const adminOnly = { preHandler: requireUser("admin") };
 
-  /* -------------------------------------------------------------------------- */
-  /* SUPER ADMIN GOVERNANCE & EMERGENCY CONTROLS                                */
-  /* -------------------------------------------------------------------------- */
-
-  app.get("/v1/admin/dashboard", async () => {
+  app.get("/v1/admin/dashboard", adminOnly, async (req): Promise<AdminDashboardResponse> => {
     const db = getDb();
-    const vendors = await db.select().from(vendorsTable);
-    const hubs = await db.select().from(coverageHubsTable);
-    const orders = await db.select().from(ordersTable);
-    const users = await db.select().from(usersTable);
-    const logs = await db.select().from(auditLogsTable).orderBy(desc(auditLogsTable.timestamp));
+    // shortcut: loads whole tables (admin-only, small data); paginate per section when volumes grow.
+    const [vendors, users, dishes, drops, orders, items, events, hubs, logs, platform]: [
+      VendorRow[], UserRow[], DishRow[], DropRow[], OrderRow[], ItemRow[], EventRow[], HubRow[], LogRow[],
+      Awaited<ReturnType<typeof getPlatformStatus>>,
+    ] = await Promise.all([
+      db.select().from(vendorsTable),
+      db.select().from(usersTable),
+      db.select().from(dishesTable),
+      db.select().from(mealDropsTable),
+      db.select().from(ordersTable).orderBy(desc(ordersTable.createdAt)),
+      db.select().from(orderItemsTable),
+      db.select().from(orderEventsTable).orderBy(orderEventsTable.createdAt),
+      db.select().from(coverageHubsTable),
+      db.select().from(auditLogsTable).orderBy(desc(auditLogsTable.timestamp)).limit(200),
+      getPlatformStatus(),
+    ]);
+
+    const vendorById = new Map(vendors.map((v) => [v.id, v]));
+    const paidOrders = orders.filter((o) => PAID.has(o.paymentStatus));
+    const completed = paidOrders.filter((o) => o.fulfillmentStatus === "delivered");
+    const pendingReviews = vendors.filter((v) => v.status === "pending_review").length;
 
     return {
-      access: { name: "Nneka Okafor", role: "super_admin", workspaceReady: true },
+      access: { name: req.user?.name ?? "", role: "super_admin", workspaceReady: true },
       overview: {
-        pendingVendorReviews: vendors.filter((v: typeof vendorsTable.$inferSelect) => v.status === "pending_review").length,
-        openDisputes: 1,
-        ordersNeedingReview: 1,
+        pendingVendorReviews: pendingReviews,
+        // No disputes, intervention or moderation backends yet: nothing can be open or flagged.
+        openDisputes: 0,
+        ordersNeedingReview: 0,
         flaggedContent: 0,
       },
-      vendors: vendors.map((vendor: typeof vendorsTable.$inferSelect) => ({
-        vendor: {
-          id: asVendorId(vendor.id),
-          slug: vendor.slug,
-          name: vendor.name,
-          handle: vendor.handle,
-          description: vendor.description,
-          publicArea: vendor.publicArea,
-          category: vendor.category,
-          verified: vendor.verified,
-          rating: Number(vendor.rating),
-          reviewCount: vendor.reviewCount,
-          avatarUrl: vendor.avatarUrl,
-          coverUrl: vendor.coverUrl,
-          acceptsOrders: vendor.acceptsOrders,
-          fulfillmentModes: JSON.parse(vendor.fulfillmentModes),
-        },
-        status: vendor.status,
-        submittedAt: "Nov 3, 2026",
-        reviewNote: "Approved production record.",
-        compliance: {
-          cacNumber: vendor.cacNumber ?? "RC-1849201",
-          foodSafetyCertified: true,
-          hygieneCertNumber: "LSMOH-EHO-1020",
-          kitchenAddress: vendor.kitchenAddress ?? vendor.publicArea,
-          managerPhone: "+234 803 219 4481",
-          bankName: vendor.bankName ?? "Access Bank",
-          accountNumber: vendor.accountNumber ?? "0123456789",
-          accountName: vendor.accountName ?? vendor.name,
-          kitchenPhotoUrl: vendor.coverUrl,
-        },
-      })),
-      customers: users.map((u: typeof usersTable.$inferSelect) => ({
-        id: u.id,
-        name: u.name,
-        email: u.email,
-        phone: u.phone ?? "+234 800 000 0000",
-        orderCount: 4,
-        status: u.status,
-        joinedAt: u.joinedAt.toISOString(),
-        ltv: ngn(24500),
-        addresses: ["12 Community Road, Ikotun, Lagos"],
-      })),
-      orders: orders.map((o: typeof ordersTable.$inferSelect) => ({
-        order: {
-          id: asOrderId(o.id),
-          reference: o.reference,
-          vendorId: asVendorId(o.vendorId),
-          vendorName: o.vendorName,
-          orderingMode: "immediate" as const,
-          fulfillmentMode: o.fulfillmentMode as any,
-          items: JSON.parse(o.items),
-          paymentStatus: o.paymentStatus as any,
-          orderStatus: "confirmed" as const,
-          fulfillmentStatus: o.fulfillmentStatus as any,
-          fulfillmentWindow: "35–50 min",
-          subtotal: ngn(o.subtotalNgn),
-          deliveryFee: ngn(o.deliveryFeeNgn),
-          serviceFee: ngn(o.packagingFeeNgn),
-          total: ngn(o.totalNgn),
-          createdAt: o.createdAt.toISOString(),
-          events: [],
-        },
-        interventionStatus: "none" as const,
+      vendors: vendors.map((v) => {
+        const owner = users.find((u) => u.vendorId === v.id);
+        return {
+          vendor: toPublicVendor(v),
+          status: vendorStatus.catch("pending_review").parse(v.status),
+          submittedAt: v.createdAt.toISOString(),
+          reviewNote: "",
+          // Empty string = not provided. Nothing here is defaulted or invented (C-2, C-12, H-5).
+          compliance: {
+            cacNumber: v.cacNumber ?? "",
+            foodSafetyCertified: v.hygieneCertVerifiedAt !== null,
+            hygieneCertNumber: v.hygieneCertNumber ?? "",
+            kitchenAddress: v.kitchenAddress ?? "",
+            managerPhone: maskPhone(owner?.phone ?? null),
+            bankName: v.bankName ?? "",
+            accountNumber: maskAccountNumber(v.accountNumber),
+            accountName: v.accountName ?? "",
+          },
+        };
+      }),
+      customers: users
+        .filter((u) => u.role === "customer")
+        .map((u) => {
+          const own = paidOrders.filter((o) => o.customerId === u.id);
+          return {
+            id: u.id,
+            name: u.name,
+            email: maskEmail(u.email),
+            phone: maskPhone(u.phone),
+            orderCount: orders.filter((o) => o.customerId === u.id).length,
+            status: u.status === "restricted" ? "restricted" : "active",
+            joinedAt: u.joinedAt.toISOString(),
+            ltv: naira(sum(own.map((o) => o.totalKobo))),
+          };
+        }),
+      orders: orders.map((o) => ({
+        order: toAdminOrder(
+          o,
+          items.filter((i) => i.orderId === o.id),
+          events.filter((e) => e.orderId === o.id),
+        ),
+        interventionStatus: "none",
       })),
       disputes: [],
       moderation: [],
-      deliveryZones: hubs.map((h: typeof coverageHubsTable.$inferSelect) => ({
-        areaId: asAreaId(h.areaId),
-        name: h.name,
-        state: h.state,
-        enabled: h.enabled,
-        activeVendors: h.activeVendors,
-        customerDemand: h.customerDemand,
-        isAutoDiscovered: h.isAutoDiscovered,
-      })),
-      coverage: hubs.map((h: typeof coverageHubsTable.$inferSelect) => ({
-        areaId: asAreaId(h.areaId),
-        name: h.name,
-        state: h.state,
-        enabled: h.enabled,
-        activeVendors: h.activeVendors,
-        customerDemand: h.customerDemand,
-        isAutoDiscovered: h.isAutoDiscovered,
-      })),
-      analytics: {
-        activeKitchensToday: vendors.filter((v: typeof vendorsTable.$inferSelect) => v.acceptsOrders).length,
-        gmvToday: ngn(94500),
-        settlementReadyGmv: ngn(82000),
-        disputeRate: "0.2%",
-      },
-      auditLog: logs.map((l: typeof auditLogsTable.$inferSelect) => ({
-        id: l.id,
-        adminName: l.adminName,
-        action: l.action,
-        target: l.target,
-        timestamp: l.timestamp.toISOString(),
-      })),
-      auditLogs: logs.map((l: typeof auditLogsTable.$inferSelect) => ({
-        id: l.id,
-        adminName: l.adminName,
-        action: l.action,
-        target: l.target,
-        timestamp: l.timestamp.toISOString(),
-      })),
-      roles: [],
-      settings: {
-        platformFreeze: platformKillswitch.killswitchActive,
-        instantSettlement: true,
-        paystackIntegrationLive: true,
-      },
+      catalog: dishes.flatMap((d) => {
+        const vendor = vendorById.get(d.vendorId);
+        return vendor ? [{ dish: toPublicDish(d), offer: toMenuOffer(d), vendor: toPublicVendor(vendor) }] : [];
+      }),
+      mealDrops: drops.flatMap((drop) => {
+        const vendor = vendorById.get(drop.vendorId);
+        return vendor ? [{ mealDrop: toDomainMealDrop(drop), vendor: toPublicVendor(vendor) }] : [];
+      }),
+      posts: vendors
+        .filter((v) => v.status === "approved")
+        .map((v) => ({
+          post: {
+            id: asSocialPostId(`post-${v.id}`),
+            vendorId: asVendorId(v.id),
+            caption: v.description,
+            publishedAt: v.createdAt.toISOString(),
+            media: { kind: "image", src: v.coverUrl, width: 1080, height: 1920, alt: `${v.name} cover` },
+            engagement: { likes: 0, comments: 0, saves: 0 },
+          },
+          vendor: toPublicVendor(v),
+        })),
+      deliveryZones: hubs.map(toZone),
       finance: {
-        todaySettlementNgn: 82000,
-        pendingEscrowNgn: 12500,
+        periodLabel: "All time",
+        grossOrderValue: naira(sum(paidOrders.map((o) => o.totalKobo))),
+        platformRevenue: naira(sum(paidOrders.map((o) => o.serviceFeeKobo))),
+        refundExposure: naira(sum(orders.filter((o) => o.paymentStatus === "refund_pending").map((o) => o.totalKobo))),
+        // Payouts are off (FEATURE_PAYOUTS), so nothing is pending settlement.
+        pendingSettlementPreview: ngn(0),
+        note: "Computed from paid orders. Vendor payouts are not available yet.",
+      },
+      analytics: {
+        periodLabel: "All time",
+        activeCustomers: new Set(paidOrders.map((o) => o.customerId)).size,
+        activeVendors: vendors.filter((v) => v.status === "approved" && v.acceptsOrders).length,
+        completedOrders: completed.length,
+        completionRate: paidOrders.length ? completed.length / paidOrders.length : 0,
+        // shortcut: orders carry no area yet; "" means unknown until the domain type allows null.
+        topArea: "",
+      },
+      roles: users
+        .filter((u) => u.role === "admin")
+        .map((u) => ({ id: u.id, name: u.name, email: maskEmail(u.email), role: "super_admin", status: "active" })),
+      auditLog: logs.map(toAuditEntry),
+      settings: {
+        maintenanceBannerEnabled: platform.checkoutFrozen,
+        emergencyKillSwitchEnabled: platform.checkoutFrozen,
+        ...(platform.reason ? { emergencyNotice: platform.reason } : {}),
+        vendorReviewRequired: true,
+        // shortcut: no support inbox configured yet; "" until one exists.
+        supportEmail: "",
+        orderServiceFeeLabel: `₦${(env.SERVICE_FEE_KOBO / 100).toLocaleString("en-NG")} service fee`,
+      },
+      flags: {
+        payouts: env.FEATURE_PAYOUTS,
+        restrictedGoods: env.FEATURE_RESTRICTED_GOODS,
+        paymentsMode: env.PAYMENTS_MODE,
       },
     };
   });
 
-  // Emergency Platform Killswitch Controls
-  app.get("/v1/admin/killswitch", async () => {
-    return platformKillswitch;
-  });
+  // Emergency checkout killswitch (C-6): persisted, admin-only, actor from the session.
+  app.get("/v1/admin/killswitch", adminOnly, async () => getPlatformStatus());
 
-  app.post("/v1/admin/killswitch", async (req, reply) => {
-    const body = req.body as { enabled: boolean; reason?: string; adminId?: string };
-    const db = getDb();
-
-    Object.assign(platformKillswitch, {
-      killswitchActive: Boolean(body.enabled),
-      reason: body.reason ?? "Manual administrative platform control invoked",
-      updatedAt: new Date().toISOString(),
-      updatedBy: body.adminId ?? "super_admin_nneka",
-    });
-
-    await db.insert(auditLogsTable).values({
-      id: `audit-killswitch-${Date.now()}`,
-      adminName: body.adminId ?? "super_admin_nneka",
-      action: platformKillswitch.killswitchActive ? "emergency_platform_freeze_activated" : "emergency_platform_freeze_lifted",
-      target: "platform_commerce_engine",
-      category: "governance",
-    });
-
-    return platformKillswitch;
+  app.post("/v1/admin/killswitch", adminOnly, async (req, reply) => {
+    const input = parseOrReply(killswitchInputSchema, req.body, reply);
+    if (!input || !req.user) return reply;
+    return setCheckoutFrozen(input.enabled, input.reason, { id: req.user.id, name: req.user.name });
   });
 }

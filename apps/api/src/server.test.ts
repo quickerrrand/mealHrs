@@ -1,12 +1,11 @@
 import { describe, expect, it, beforeAll, afterAll } from "vitest";
-import crypto from "node:crypto";
 import { buildServer } from "./server";
 import { seedDatabase } from "./db/seed";
 import type { FastifyInstance } from "fastify";
+import { authHeaderFor } from "./test-helpers";
 
 describe("API End-to-End Endpoint Verification", () => {
   let app: FastifyInstance;
-  const paystackSecret = "mealhrs_paystack_secret_key_prod";
 
   beforeAll(async () => {
     await seedDatabase();
@@ -58,20 +57,14 @@ describe("API End-to-End Endpoint Verification", () => {
     expect(JSON.parse(resNearMe.body).items.length).toBe(0);
   });
 
-  it("GET /v1/discovery/saved-posts & followed-vendors: returns user bookmarks and kitchens", async () => {
-    const savedRes = await app.inject({
-      method: "GET",
-      url: "/v1/discovery/saved-posts",
-    });
-    expect(savedRes.statusCode).toBe(200);
-    expect(JSON.parse(savedRes.body).length).toBeGreaterThanOrEqual(1);
-
-    const followedRes = await app.inject({
-      method: "GET",
-      url: "/v1/discovery/followed-vendors",
-    });
-    expect(followedRes.statusCode).toBe(200);
-    expect(JSON.parse(followedRes.body).length).toBeGreaterThanOrEqual(1);
+  it("GET /v1/discovery/saved-posts & followed-vendors: no invented bookmarks (no saves/follows backend yet)", async () => {
+    for (const url of ["/v1/discovery/saved-posts", "/v1/discovery/followed-vendors"]) {
+      const anon = await app.inject({ method: "GET", url });
+      expect(anon.statusCode).toBe(200);
+      expect(anon.json()).toEqual([]);
+      const signedIn = await app.inject({ method: "GET", url, headers: await authHeaderFor("customer-teni") });
+      expect(signedIn.json()).toEqual([]);
+    }
   });
 
   it("GET /v1/discovery/search: searches across vendors and menu dishes", async () => {
@@ -238,348 +231,90 @@ describe("API End-to-End Endpoint Verification", () => {
     expect(body.items.length).toBeGreaterThanOrEqual(1);
   });
 
-  it("GET /v1/account/profile & addresses: returns authenticated customer dossier", async () => {
-    const profileRes = await app.inject({
-      method: "GET",
-      url: "/v1/account/profile",
-    });
+  it("GET /v1/account/profile & addresses: requires a session and returns the signed-in user's own data", async () => {
+    expect((await app.inject({ method: "GET", url: "/v1/account/profile" })).statusCode).toBe(401);
+    expect((await app.inject({ method: "GET", url: "/v1/account/addresses" })).statusCode).toBe(401);
+
+    const teni = await authHeaderFor("customer-teni");
+    const profileRes = await app.inject({ method: "GET", url: "/v1/account/profile", headers: teni });
     expect(profileRes.statusCode).toBe(200);
-    const profile = JSON.parse(profileRes.body);
-    expect(profile.name).toBe("Teni Adebayo");
+    expect(profileRes.json().name).toBe("Teni Adebayo");
 
-    const addressRes = await app.inject({
-      method: "GET",
+    const created = await app.inject({
+      method: "POST",
       url: "/v1/account/addresses",
+      headers: teni,
+      payload: { label: "Home", line1: "12 Community Road", areaId: "area-ikotun", areaName: "Ikotun" },
     });
-    expect(addressRes.statusCode).toBe(200);
-    const addresses = JSON.parse(addressRes.body);
-    expect(addresses.length).toBeGreaterThanOrEqual(1);
+    expect(created.statusCode).toBe(201);
+    expect(created.json().isDefault).toBe(true);
+
+    const addressRes = await app.inject({ method: "GET", url: "/v1/account/addresses", headers: teni });
+    expect(addressRes.json()).toHaveLength(1);
+
+    // Another customer cannot see or delete it.
+    const chidera = await authHeaderFor("customer-chidera");
+    expect((await app.inject({ method: "GET", url: "/v1/account/addresses", headers: chidera })).json()).toEqual([]);
+    const id = created.json().id as string;
+    expect((await app.inject({ method: "DELETE", url: `/v1/account/addresses/${id}`, headers: chidera })).statusCode).toBe(404);
+    expect((await app.inject({ method: "DELETE", url: `/v1/account/addresses/${id}`, headers: teni })).statusCode).toBe(204);
   });
 
-  it("POST /v1/orders/checkout: writes order to database and returns order confirmation", async () => {
-    const res = await app.inject({
+  it("POST /v1/admin/killswitch & GET: admin-only, persisted, actor from the session", async () => {
+    const admin = await authHeaderFor("admin-nneka");
+    expect((await app.inject({ method: "GET", url: "/v1/admin/killswitch" })).statusCode).toBe(401);
+    const asCustomer = await app.inject({
       method: "POST",
-      url: "/v1/orders/checkout",
-      payload: {
-        vendorId: "vendor-amaka",
-        vendorName: "Amaka's Kitchen",
-        totalNgn: 9500,
-        subtotalNgn: 8400,
-        deliveryFeeNgn: 800,
-        packagingFeeNgn: 300,
-        fulfillmentMode: "delivery",
-        deliveryAddress: "12 Community Road, Ikotun, Lagos",
-        items: [
-          { name: "Smoky Party Jollof", quantity: 2, unitPrice: 4200 },
-        ],
-      },
-    });
-
-    expect(res.statusCode).toBe(201);
-    const body = JSON.parse(res.body);
-    expect(body.success).toBe(true);
-    expect(body.order.reference).toMatch(/^MH-\d+/);
-    expect(body.paystackReference).toBeDefined();
-
-    // Verify it persists by querying orders list
-    const listRes = await app.inject({
-      method: "GET",
-      url: "/v1/orders",
-    });
-    const list = JSON.parse(listRes.body);
-    const created = list.find((o: any) => o.reference === body.order.reference);
-    expect(created).toBeDefined();
-    expect(created.vendorName).toBe("Amaka's Kitchen");
-
-    // Query single order by ID
-    const singleRes = await app.inject({
-      method: "GET",
-      url: `/v1/orders/${body.order.id}`,
-    });
-    expect(singleRes.statusCode).toBe(200);
-
-    // 404 for unknown order
-    const notFoundRes = await app.inject({
-      method: "GET",
-      url: "/v1/orders/order-non-existent-999",
-    });
-    expect(notFoundRes.statusCode).toBe(404);
-  });
-
-  it("POST /v1/payments/paystack/initialize: generates authorization URL and validates required fields", async () => {
-    // Valid initialize
-    const res = await app.inject({
-      method: "POST",
-      url: "/v1/payments/paystack/initialize",
-      payload: {
-        orderId: "order-test-101",
-        email: "customer@example.com",
-        amountNgn: 9500,
-      },
-    });
-
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.body);
-    expect(body.authorizationUrl).toContain("checkout.paystack.com");
-    expect(body.reference).toMatch(/^pstk_order-test-101_/);
-
-    // Missing field validation
-    const invalidRes = await app.inject({
-      method: "POST",
-      url: "/v1/payments/paystack/initialize",
-      payload: {
-        orderId: "order-test-101",
-        // missing email and amount
-      },
-    });
-    expect(invalidRes.statusCode).toBe(400);
-  });
-
-  it("POST /v1/payments/paystack/webhook: rejects requests with invalid or missing HMAC SHA-512 signature", async () => {
-    // 1. Missing signature
-    const noSigRes = await app.inject({
-      method: "POST",
-      url: "/v1/payments/paystack/webhook",
-      payload: { event: "charge.success" },
-    });
-    expect(noSigRes.statusCode).toBe(401);
-    expect(JSON.parse(noSigRes.body).error).toContain("Missing");
-
-    // 2. Tampered signature
-    const res = await app.inject({
-      method: "POST",
-      url: "/v1/payments/paystack/webhook",
-      headers: {
-        "x-paystack-signature": "invalid_tampered_signature_12345",
-      },
-      payload: {
-        event: "charge.success",
-        data: { reference: "pstk_fake_ref" },
-      },
-    });
-
-    expect(res.statusCode).toBe(401);
-    const body = JSON.parse(res.body);
-    expect(body.error).toBe("Invalid HMAC signature");
-  });
-
-  it("POST /v1/payments/paystack/webhook: verifies valid HMAC SHA-512 signature and updates payment status", async () => {
-    // 1. Create a checkout order first to get its paystack reference
-    const checkoutRes = await app.inject({
-      method: "POST",
-      url: "/v1/orders/checkout",
-      payload: {
-        vendorId: "vendor-amaka",
-        vendorName: "Amaka's Kitchen",
-        totalNgn: 9500,
-        subtotalNgn: 8400,
-        deliveryFeeNgn: 800,
-        packagingFeeNgn: 300,
-        fulfillmentMode: "delivery",
-        deliveryAddress: "12 Community Road, Ikotun, Lagos",
-        items: [{ name: "Smoky Party Jollof", quantity: 2, unitPrice: 4200 }],
-      },
-    });
-    const { order, paystackReference } = JSON.parse(checkoutRes.body);
-
-    // 2. Prepare payload and sign with HMAC SHA-512
-    const webhookPayload = {
-      event: "charge.success",
-      data: {
-        reference: paystackReference,
-        amount: 950000, // in kobo
-        currency: "NGN",
-        status: "success",
-        customer: { email: "customer@example.com" },
-      },
-    };
-    const rawPayload = JSON.stringify(webhookPayload);
-    const validSignature = crypto
-      .createHmac("sha512", paystackSecret)
-      .update(rawPayload)
-      .digest("hex");
-
-    // 3. Send webhook with valid signature
-    const webhookRes = await app.inject({
-      method: "POST",
-      url: "/v1/payments/paystack/webhook",
-      headers: {
-        "content-type": "application/json",
-        "x-paystack-signature": validSignature,
-      },
-      payload: rawPayload,
-    });
-
-    expect(webhookRes.statusCode).toBe(200);
-    const webhookBody = JSON.parse(webhookRes.body);
-    expect(webhookBody.received).toBe(true);
-
-    // 4. Verify order payment status is marked paid in database
-    const orderRes = await app.inject({
-      method: "GET",
-      url: `/v1/orders/${order.id}`,
-    });
-    expect(orderRes.statusCode).toBe(200);
-    const orderData = JSON.parse(orderRes.body);
-    expect(orderData.paymentStatus).toBe("paid");
-
-    // 5. Replay attack prevention: duplicate webhook returns alreadyProcessed: true
-    const replayRes = await app.inject({
-      method: "POST",
-      url: "/v1/payments/paystack/webhook",
-      headers: {
-        "content-type": "application/json",
-        "x-paystack-signature": validSignature,
-      },
-      payload: rawPayload,
-    });
-    expect(replayRes.statusCode).toBe(200);
-    expect(JSON.parse(replayRes.body).alreadyProcessed).toBe(true);
-  });
-
-  it("POST /v1/admin/killswitch & GET: triggers emergency platform freeze and blocks checkout", async () => {
-    // 1. Initial state
-    const initialGet = await app.inject({
-      method: "GET",
       url: "/v1/admin/killswitch",
+      headers: await authHeaderFor("customer-teni"),
+      payload: { enabled: true, reason: "not allowed" },
     });
-    expect(initialGet.statusCode).toBe(200);
+    expect(asCustomer.statusCode).toBe(403);
 
-    // 2. Activate killswitch
     const freezeRes = await app.inject({
       method: "POST",
       url: "/v1/admin/killswitch",
-      payload: {
-        enabled: true,
-        reason: "Suspected abnormal settlement traffic",
-        adminId: "super_admin_nneka",
-      },
+      headers: admin,
+      payload: { enabled: true, reason: "Suspected abnormal settlement traffic", adminId: "forged" },
     });
     expect(freezeRes.statusCode).toBe(200);
-    const freezeBody = JSON.parse(freezeRes.body);
-    expect(freezeBody.killswitchActive).toBe(true);
+    expect(freezeRes.json()).toMatchObject({ checkoutFrozen: true, reason: "Suspected abnormal settlement traffic" });
+    expect((await app.inject({ method: "GET", url: "/v1/platform/status" })).json().checkoutFrozen).toBe(true);
 
-    // 3. Attempt checkout while killswitch is active -> must fail with 503
-    const blockedCheckoutRes = await app.inject({
-      method: "POST",
-      url: "/v1/orders/checkout",
-      payload: {
-        vendorId: "vendor-amaka",
-        vendorName: "Amaka's Kitchen",
-        totalNgn: 9500,
-        subtotalNgn: 8400,
-        deliveryFeeNgn: 800,
-        packagingFeeNgn: 300,
-        fulfillmentMode: "delivery",
-        deliveryAddress: "12 Community Road, Ikotun, Lagos",
-        items: [],
-      },
-    });
-    expect(blockedCheckoutRes.statusCode).toBe(503);
-    const blockedBody = JSON.parse(blockedCheckoutRes.body);
-    expect(blockedBody.error).toBe("Emergency platform freeze active");
-
-    // 4. Lift killswitch
     const unfreezeRes = await app.inject({
       method: "POST",
       url: "/v1/admin/killswitch",
-      payload: {
-        enabled: false,
-        reason: "Platform audit complete, normal operations restored",
-        adminId: "super_admin_nneka",
-      },
+      headers: admin,
+      payload: { enabled: false, reason: "Platform audit complete" },
     });
-    expect(unfreezeRes.statusCode).toBe(200);
-    expect(JSON.parse(unfreezeRes.body).killswitchActive).toBe(false);
-
-    // 5. Checkout now succeeds
-    const allowedCheckoutRes = await app.inject({
-      method: "POST",
-      url: "/v1/orders/checkout",
-      payload: {
-        vendorId: "vendor-amaka",
-        vendorName: "Amaka's Kitchen",
-        totalNgn: 9500,
-        subtotalNgn: 8400,
-        deliveryFeeNgn: 800,
-        packagingFeeNgn: 300,
-        fulfillmentMode: "delivery",
-        deliveryAddress: "12 Community Road, Ikotun, Lagos",
-        items: [],
-      },
-    });
-    expect(allowedCheckoutRes.statusCode).toBe(201);
+    expect(unfreezeRes.json()).toMatchObject({ checkoutFrozen: false, reason: null });
   });
 
-  it("GET /v1/vendor/dashboard: returns active vendor operations and orders", async () => {
-    const res = await app.inject({
-      method: "GET",
-      url: "/v1/vendor/dashboard",
-    });
+  it("GET /v1/admin/dashboard: admin-only snapshot with masked PII and no invented figures", async () => {
+    expect((await app.inject({ method: "GET", url: "/v1/admin/dashboard" })).statusCode).toBe(401);
+    const asVendor = await app.inject({ method: "GET", url: "/v1/admin/dashboard", headers: await authHeaderFor("vendor-owner-amaka") });
+    expect(asVendor.statusCode).toBe(403);
 
+    const res = await app.inject({ method: "GET", url: "/v1/admin/dashboard", headers: await authHeaderFor("admin-nneka") });
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.body);
-    expect(body.vendor.name).toBe("Amaka's Kitchen");
-    expect(body.onboarding.status).toBe("ready");
-    expect(body.verification.status).toBe("approved");
-    expect(body.menu.length).toBeGreaterThanOrEqual(1);
-  });
-
-  it("GET /v1/payments/paystack/verify/:reference: verifies payment and marks order paid", async () => {
-    // 1. Checkout an order
-    const checkoutRes = await app.inject({
-      method: "POST",
-      url: "/v1/orders/checkout",
-      payload: {
-        vendorId: "vendor-amaka",
-        vendorName: "Amaka's Kitchen",
-        totalNgn: 7500,
-        subtotalNgn: 6700,
-        deliveryFeeNgn: 800,
-        packagingFeeNgn: 300,
-        fulfillmentMode: "delivery",
-        deliveryAddress: "12 Community Road, Ikotun, Lagos",
-        items: [{ name: "Party Jollof", quantity: 1, unitPrice: 6700 }],
-        paymentStatus: "pending",
-      },
-    });
-
-    expect(checkoutRes.statusCode).toBe(201);
-    const checkoutData = JSON.parse(checkoutRes.body);
-    const { order, paystackReference } = checkoutData;
-
-    // 2. Call verification endpoint
-    const verifyRes = await app.inject({
-      method: "GET",
-      url: `/v1/payments/paystack/verify/${paystackReference}`,
-    });
-
-    expect(verifyRes.statusCode).toBe(200);
-    const verifyData = JSON.parse(verifyRes.body);
-    expect(verifyData.success).toBe(true);
-    expect(verifyData.status).toBe("paid");
-    expect(verifyData.orderId).toBe(order.id);
-
-    // 3. Confirm order in DB reflects paid status
-    const orderRes = await app.inject({
-      method: "GET",
-      url: `/v1/orders/${order.id}`,
-    });
-    const orderInDb = JSON.parse(orderRes.body);
-    expect(orderInDb.paymentStatus).toBe("paid");
-  });
-
-  it("GET /v1/admin/dashboard: returns commercial pulse and nationwide directory", async () => {
-    const res = await app.inject({
-      method: "GET",
-      url: "/v1/admin/dashboard",
-    });
-
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.body);
+    const body = res.json();
     expect(body.access.name).toBe("Nneka Okafor");
-    expect(body.coverage.length).toBeGreaterThanOrEqual(6);
-    expect(body.auditLogs.length).toBeGreaterThanOrEqual(1);
+    expect(body.deliveryZones.length).toBeGreaterThanOrEqual(6);
+    expect(body.auditLog.length).toBeGreaterThanOrEqual(1);
     expect(body.vendors.length).toBeGreaterThanOrEqual(6);
+
+    const amaka = body.vendors.find((v: { vendor: { id: string } }) => v.vendor.id === "vendor-amaka");
+    expect(amaka.compliance.accountNumber).toBe("••••6789");
+    expect(amaka.compliance.foodSafetyCertified).toBe(false);
+    expect(amaka.compliance.hygieneCertNumber).toBe("");
+    const raw = res.body;
+    for (const leaked of ["0123456789", "+2348000000001", "teni@example.com", "LSMOH-EHO-1020", "+234 803 219 4481"]) {
+      expect(raw).not.toContain(leaked);
+    }
+    expect(body.settings).not.toHaveProperty("instantSettlement");
+    expect(body.finance).not.toHaveProperty("pendingEscrowNgn");
+    expect(body.flags).toMatchObject({ payouts: false, restrictedGoods: false });
+    // Two seeded paid orders: ₦10,100 + ₦6,300 (plus any paid orders earlier tests created).
+    expect(body.finance.grossOrderValue.amount).toBeGreaterThanOrEqual(16_400);
   });
 });
