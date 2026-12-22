@@ -35,6 +35,8 @@ export default function config(phase: string): NextConfig {
   }
   return {
     poweredByHeader: false,
+    // Playwright drives `next dev` via 127.0.0.1; without this Next blocks its HMR socket and pages never hydrate.
+    allowedDevOrigins: ["127.0.0.1"],
     reactStrictMode: true,
     transpilePackages: ["@mealhrs/contracts", "@mealhrs/domain", "@mealhrs/mocks", "@mealhrs/ui"],
     experimental: { optimizePackageImports: ["lucide-react"] },

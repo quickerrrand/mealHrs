@@ -12,7 +12,7 @@ export function ShellLocationDialog() {
   return (
     <Dialog.Root>
       <Dialog.Trigger asChild>
-        <button className="location-control" type="button" aria-label={`Change delivery area. Currently ${activeArea.name}`}>
+        <button className="location-control" type="button" aria-label={`Change delivery area, currently ${activeArea.name}`}>
           <MapPin aria-hidden="true" size={16} />
           <span>Delivering to {activeArea.name}</span>
         </button>

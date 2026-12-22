@@ -99,7 +99,7 @@ test("dialogs restore focus and keep invalid address forms open", async ({ page 
   await expect(addAddress).toBeFocused();
 
   await page.goto("/discover");
-  const location = page.getByRole("button", { name: /Delivering to Ikotun/ }).first();
+  const location = page.getByRole("button", { name: "Change delivery area, currently Ikotun" }).first();
   await location.click();
   await page.getByRole("button", { name: "Close location" }).click();
   await expect(location).toBeFocused();
@@ -124,11 +124,13 @@ test("legal notices are linked and marked as awaiting counsel review", async ({ 
 
 test("delivery area persists into server-rendered eligibility", async ({ page }) => {
   await page.goto("/discover");
-  await page.getByRole("button", { name: /Delivering to Ikotun/ }).click();
+  await page.getByRole("button", { name: "Change delivery area, currently Ikotun" }).click();
   await page.getByRole("combobox", { name: "Area" }).selectOption("Ikeja");
   await page.getByRole("button", { name: "Use Ikeja" }).click();
   await page.goto("/k/amakas-kitchen");
-  await expect(page.locator("main")).toContainText(/outside|does not.*deliver|unavailable/i);
+  // The storefront opens on Posts; the server-computed eligibility is shown with the menu.
+  await page.getByRole("tab", { name: "Menu" }).click();
+  await expect(page.getByRole("tabpanel")).toContainText("This kitchen does not deliver to Ikeja yet.");
 });
 
 test("cart edits flow into a server quote, simulated payment and a server receipt", async ({ page }) => {
@@ -160,7 +162,8 @@ test("cart edits flow into a server quote, simulated payment and a server receip
   await expect(page.getByRole("heading", { name: "Amaka's Kitchen has your order" })).toBeVisible();
   await expect(page.getByText("₦10,750")).toBeVisible();
   await expect(page.getByText("Pickup", { exact: true })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Cart with 0 items" })).toHaveCount(0);
+  // A confirmed payment clears the local cart.
+  await expect(page.getByRole("link", { name: "Cart with 0 items" })).toBeVisible();
 });
 
 test("expired drops and order receipts expose truthful totals", async ({ page }) => {
