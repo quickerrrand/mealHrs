@@ -1,17 +1,22 @@
+import { createMealDropAction, updateMealDropAction } from "@/features/vendor/catalog-actions";
+import { CatalogDropsView } from "@/features/vendor/catalog/catalog-drops-view";
 import { VendorDropsView } from "@/features/vendor/operations/vendor-drops-view";
-import { repositories } from "@/lib/repositories";
-import { notFound } from "next/navigation";
+import { loadVendorCatalog, loadVendorDashboard } from "@/features/vendor/vendor-data";
+import { usesHttpApi } from "@/lib/repositories";
 
 export default async function VendorDropsPage() {
-  const result = await repositories.vendor.getDashboard();
-  if (!result.ok) notFound();
+  if (usesHttpApi) {
+    const catalog = await loadVendorCatalog();
+    return <CatalogDropsView mealDrops={catalog.mealDrops} dishes={catalog.dishes} onCreate={createMealDropAction} onUpdate={updateMealDropAction} />;
+  }
+  // Mock mode: the local frontend preview (nothing is saved).
+  const data = await loadVendorDashboard();
   return (
     <VendorDropsView
-      mealDrops={result.data.mealDrops}
-      menu={result.data.menu}
-      deliveryZones={result.data.deliveryZones}
+      mealDrops={data.mealDrops}
+      menu={data.menu}
+      deliveryZones={data.deliveryZones}
       now={new Date().toISOString()}
-      httpMode={process.env.USE_HTTP_API === "true" || process.env.NEXT_PUBLIC_USE_HTTP_API === "true"}
     />
   );
 }

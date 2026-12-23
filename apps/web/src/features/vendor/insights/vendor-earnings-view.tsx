@@ -3,6 +3,7 @@
 import {
   formatMoney,
   ngn,
+  type Money,
   type VendorEarningsPreview,
   type VendorPayoutAccountPreview,
   type VendorTransactionRecord,
@@ -19,12 +20,15 @@ import {
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { NOT_AVAILABLE, formatMoneyOrNA } from "@/lib/format-or-na";
 import { Notice } from "@/components/ui/notice";
 import { Status } from "@/components/ui/status";
 import { Metric, PageHead } from "./vendor-insights-primitives";
 import styles from "./vendor-insights.module.css";
 
 type TransactionFilter = "all" | "settled" | "pending";
+
+const deduction = (value: Money | null) => (value ? `−${formatMoney(value)}` : NOT_AVAILABLE);
 
 function downloadCsvStatement(
   transactions: readonly VendorTransactionRecord[],
@@ -43,9 +47,9 @@ function downloadCsvStatement(
     `"${t.reference}"`,
     `"${t.dateLabel}"`,
     t.gross.amount,
-    t.commission.amount,
-    t.processingFee.amount,
-    t.net.amount,
+    t.commission?.amount ?? "",
+    t.processingFee?.amount ?? "",
+    t.net?.amount ?? "",
     `"${t.status}"`,
   ]);
   const csvContent = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
@@ -81,6 +85,7 @@ export function VendorEarningsView({
   const [selectedTxn, setSelectedTxn] = useState<VendorTransactionRecord | null>(null);
 
   const multiplier = period === "month" ? 4 : 1;
+  const scaled = (value: Money | null) => (value ? ngn(value.amount * multiplier) : null);
 
   // Filtered transactions
   const filteredTransactions = useMemo(() => {
@@ -120,7 +125,7 @@ export function VendorEarningsView({
     <PageHead
       eyebrow="Financial preview"
       title="Earnings & payouts"
-      description={`${period === "week" ? earnings.periodLabel : "This month (scaled preview)"}. Review real-time sales, automated settlements, commission transparency, and transaction statements. These figures are illustrative and no payout transfer is connected.`}
+      description={`${period === "week" ? earnings.periodLabel : "This month (scaled preview)"}. Review sales, fees and transaction statements. These figures are illustrative and no payout transfer is connected: payouts are not available yet.`}
       action={
         <div className="cluster">
           <select
@@ -145,7 +150,7 @@ export function VendorEarningsView({
             onClick={() => setPayoutOpen(true)}
           >
             <Wallet aria-hidden="true" size={15} />
-            Payout schedule
+            Payouts
           </Button>
           <Button
             size="sm"
@@ -172,14 +177,14 @@ export function VendorEarningsView({
           detail={period === "week" ? earnings.periodLabel : "Last 30 days (preview)"}
         />
         <Metric
-          label="Settled / collected"
-          value={formatMoney(ngn(earnings.collectedAmount.amount * multiplier))}
-          detail="Transferred to your bank account"
+          label="Collected (preview)"
+          value={formatMoneyOrNA(scaled(earnings.collectedAmount))}
+          detail="Illustrative figure; nothing has been transferred"
         />
         <Metric
-          label="Pending payout"
-          value={formatMoney(ngn(earnings.pendingPayoutAmount.amount * multiplier))}
-          detail="Next settlement batch in progress"
+          label="Owed to kitchen (preview)"
+          value={formatMoneyOrNA(scaled(earnings.pendingPayoutAmount))}
+          detail="Payouts are not available yet"
         />
       </div>
 
@@ -189,7 +194,7 @@ export function VendorEarningsView({
           <div>
             <h2>How your payout balance is calculated</h2>
             <p className="vendor-muted" style={{ margin: 0 }}>
-              MealHrs charges a flat 15% platform fee on meals. Delivery fees are 100% passed through to you with zero platform deduction.
+              Illustrative breakdown. Fee rates are not final and no money has been deducted or paid out.
             </p>
           </div>
         </div>
@@ -200,12 +205,12 @@ export function VendorEarningsView({
             <strong>{formatMoney(ngn(earnings.grossSales.amount * multiplier))}</strong>
           </div>
           <div>
-            <span>Platform fees (15% standard food commission)</span>
+            <span>Platform fees (preview)</span>
             <strong>−{formatMoney(ngn(earnings.platformFees.amount * multiplier))}</strong>
           </div>
           <div>
-            <span>Payment processing charges (1.5% Paystack fee)</span>
-            <strong>−{formatMoney(ngn(earnings.processingFees.amount * multiplier))}</strong>
+            <span>Payment processing charges (preview)</span>
+            <strong>{deduction(scaled(earnings.processingFees))}</strong>
           </div>
           <div>
             <span>Adjustments / pre-order compensations</span>
@@ -217,7 +222,7 @@ export function VendorEarningsView({
           </div>
           <div className={styles.total}>
             <span>Net preview balance payable</span>
-            <strong>{formatMoney(ngn(earnings.previewBalance.amount * multiplier))}</strong>
+            <strong>{formatMoneyOrNA(scaled(earnings.previewBalance))}</strong>
           </div>
         </div>
         <div className={styles.notice}>{earnings.note}</div>
@@ -229,16 +234,16 @@ export function VendorEarningsView({
           <div className="split" style={{ flexWrap: "wrap", gap: 14 }}>
             <div>
               <div className="cluster" style={{ gap: 8, alignItems: "center" }}>
-                <h2>Connected settlement account</h2>
+                <h2>Payout account</h2>
                 <Status tone={payoutAccount.verified ? "success" : "warning"}>
-                  {payoutAccount.verified ? "Verified payout bank" : "Verification required"}
+                  {payoutAccount.verified ? "Verified" : "Pending verification"}
                 </Status>
               </div>
               <p className="vendor-muted" style={{ margin: "4px 0" }}>
                 <strong>{payoutAccount.bankName}</strong> · {payoutAccount.accountNumberMasked} · {payoutAccount.accountName}
               </p>
               <p className="vendor-muted" style={{ fontSize: "0.68rem" }}>
-                Automated schedule: <strong>{payoutAccount.settlementSchedule}</strong>. Funds are disbursed directly to this Nigerian bank account.
+                Payouts are not available yet. MealHrs has switched payouts off until a settlement provider is approved.
               </p>
             </div>
             <div className="cluster" style={{ alignItems: "center" }}>
@@ -354,13 +359,13 @@ export function VendorEarningsView({
                 <div>
                   <small>Total fees (16.5%)</small>
                   <strong style={{ color: "var(--color-muted-strong)" }}>
-                    −{formatMoney(ngn(txn.commission.amount + txn.processingFee.amount))}
+                    {deduction(txn.commission && txn.processingFee ? ngn(txn.commission.amount + txn.processingFee.amount) : null)}
                   </strong>
                 </div>
                 <div className="cluster" style={{ gap: 8, alignItems: "center", justifyContent: "flex-end" }}>
                   <div style={{ textAlign: "right" }}>
                     <small>Net payout</small>
-                    <strong style={{ color: "var(--color-green-700)" }}>{formatMoney(txn.net)}</strong>
+                    <strong style={{ color: "var(--color-green-700)" }}>{formatMoneyOrNA(txn.net)}</strong>
                   </div>
                   <Status tone={txn.status === "settled" ? "success" : "warning"}>
                     {txn.status === "settled" ? "Settled" : "Pending"}
@@ -403,7 +408,7 @@ export function VendorEarningsView({
                     Settlement status
                   </span>
                   <Status tone={selectedTxn.status === "settled" ? "success" : "warning"}>
-                    {selectedTxn.status === "settled" ? "Settled to Bank" : "Pending Next Batch"}
+                    {selectedTxn.status === "settled" ? "Settled (preview)" : "Pending (preview)"}
                   </Status>
                 </div>
 
@@ -414,24 +419,22 @@ export function VendorEarningsView({
                   </div>
                   <div>
                     <span>MealHrs platform fee (15%)</span>
-                    <strong>−{formatMoney(selectedTxn.commission)}</strong>
+                    <strong>{deduction(selectedTxn.commission)}</strong>
                   </div>
                   <div>
                     <span>Payment gateway charge (1.5%)</span>
-                    <strong>−{formatMoney(selectedTxn.processingFee)}</strong>
+                    <strong>{deduction(selectedTxn.processingFee)}</strong>
                   </div>
                   <div className={styles.total}>
                     <span>Net payout to kitchen</span>
                     <strong style={{ color: "var(--color-green-700)" }}>
-                      {formatMoney(selectedTxn.net)}
+                      {formatMoneyOrNA(selectedTxn.net)}
                     </strong>
                   </div>
                 </div>
 
                 <Notice tone="info" style={{ marginTop: 12 }}>
-                  {selectedTxn.status === "settled"
-                    ? `Disbursed to ${payoutAccount?.bankName ?? "registered bank account"} on ${selectedTxn.dateLabel}.`
-                    : "Included in the next automated daily settlement batch at 9:00 AM."}
+                  Illustrative record. Payouts are not available yet, so nothing has been sent to your bank account.
                 </Notice>
               </div>
             </Dialog.Content>
@@ -449,7 +452,7 @@ export function VendorEarningsView({
                 <p className={styles.eyebrow}>Financial exports</p>
                 <Dialog.Title>Download statement</Dialog.Title>
                 <Dialog.Description>
-                  Export verified transaction history with fee breakdowns and settlement records.
+                  Export the preview transaction history with fee breakdowns.
                 </Dialog.Description>
               </div>
               <Dialog.Close asChild>
@@ -501,10 +504,10 @@ export function VendorEarningsView({
           <Dialog.Content className={styles.dialog} aria-modal="true">
             <div className={styles.dialogHead}>
               <div>
-                <p className={styles.eyebrow}>Settlement workflow</p>
-                <Dialog.Title>Automated payout schedule</Dialog.Title>
+                <p className={styles.eyebrow}>Payouts</p>
+                <Dialog.Title>Payouts are not available yet</Dialog.Title>
                 <Dialog.Description>
-                  How customer funds move from checkout to your bank account.
+                  MealHrs has switched payouts off until a settlement provider and legal review are complete.
                 </Dialog.Description>
               </div>
               <Dialog.Close asChild>
@@ -520,10 +523,6 @@ export function VendorEarningsView({
             <div className={styles.dialogBody}>
               <div style={{ display: "grid", gap: 12 }}>
                 <div className={styles.fact}>
-                  <span>Schedule cadence</span>
-                  <strong>{payoutAccount?.settlementSchedule ?? "Daily T+1 preview"}</strong>
-                </div>
-                <div className={styles.fact}>
                   <span>Destination bank</span>
                   <strong>
                     {payoutAccount
@@ -533,15 +532,15 @@ export function VendorEarningsView({
                 </div>
                 <div className={styles.fact}>
                   <span>Account holder</span>
-                  <strong>{payoutAccount?.accountName ?? "Not verified"}</strong>
+                  <strong>{payoutAccount?.accountName ?? "Not provided"}</strong>
                 </div>
 
                 <Notice tone="info">
-                  Per Nigerian banking standards, payments received on weekends and public holidays settle on the next official business banking day.
+                  No payout schedule is set. We will tell you before any payouts start.
                 </Notice>
 
                 <Button asChild block variant="secondary">
-                  <Link href="/vendor/verification">Update settlement bank account</Link>
+                  <Link href="/vendor/settings">Update payout bank account</Link>
                 </Button>
               </div>
             </div>

@@ -1,23 +1,16 @@
 "use client";
 
 import { asAreaId, type AreaId } from "@mealhrs/domain";
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { applyMotionPreference, readMotionPreference } from "@/features/settings/motion-preference";
 
 export type ActiveArea = Readonly<{ id: AreaId; name: string; state: string }>;
-export type SessionUser = Readonly<{ id: string; name: string; email: string; role: "customer" | "vendor" | "admin"; status: string }>;
 
 type CustomerContextValue = Readonly<{
   activeArea: ActiveArea;
   availableAreas: readonly ActiveArea[];
   addPreviewArea: (area: ActiveArea) => void;
   setActiveArea: (area: ActiveArea) => void;
-  isSignedIn: boolean;
-  setSignedIn: (value: boolean) => void;
-  signOut: () => Promise<boolean>;
-  sessionUser: SessionUser | null;
-  setSessionUser: (user: SessionUser | null) => void;
-  pendingIntent: string | null;
-  setPendingIntent: (path: string | null) => void;
   isVendorCustomerView: boolean;
   startVendorCustomerView: () => void;
 }>;
@@ -35,31 +28,19 @@ export function CustomerContextProvider({
   initialAreaId,
   initialAreas,
   initialIsVendorCustomerView = false,
-  initialSessionUser = null,
 }: {
   children: ReactNode;
   initialAreaId?: AreaId;
   initialAreas: readonly ActiveArea[];
   initialIsVendorCustomerView?: boolean;
-  initialSessionUser?: SessionUser | null;
 }) {
   const [availableAreas, setAvailableAreas] = useState<readonly ActiveArea[]>(() => initialAreas.length ? initialAreas : [defaultArea]);
   const [activeArea, setActiveAreaState] = useState(
     availableAreas.find((area) => area.id === initialAreaId) ?? availableAreas[0] ?? defaultArea,
   );
-  const [sessionUser, setSessionUser] = useState<SessionUser | null>(initialSessionUser);
-  const isSignedIn = sessionUser !== null;
-  const setSignedIn = useCallback((value: boolean) => { if (!value) setSessionUser(null); }, []);
-  const signOut = useCallback(async () => {
-    try {
-      const response = await fetch("/api/auth/logout", { method: "POST" });
-      if (!response.ok) return false;
-      setSessionUser(null);
-      return true;
-    } catch { return false; }
-  }, []);
-  const [pendingIntent, setPendingIntent] = useState<string | null>(null);
   const [isVendorCustomerView, setVendorCustomerView] = useState(initialIsVendorCustomerView);
+
+  useEffect(() => applyMotionPreference(readMotionPreference()), []);
 
   const startVendorCustomerView = useCallback(() => {
     if (typeof document !== "undefined") {
@@ -81,17 +62,10 @@ export function CustomerContextProvider({
       availableAreas,
       addPreviewArea,
       setActiveArea,
-      isSignedIn,
-      setSignedIn,
-      signOut,
-      sessionUser,
-      setSessionUser,
-      pendingIntent,
-      setPendingIntent,
       isVendorCustomerView,
       startVendorCustomerView,
     }),
-    [activeArea, availableAreas, addPreviewArea, isSignedIn, pendingIntent, setActiveArea, isVendorCustomerView, startVendorCustomerView, sessionUser, setSignedIn, signOut],
+    [activeArea, availableAreas, addPreviewArea, setActiveArea, isVendorCustomerView, startVendorCustomerView],
   );
 
   return <CustomerContext.Provider value={value}>{children}</CustomerContext.Provider>;
@@ -101,8 +75,4 @@ export function useCustomerContext() {
   const context = useContext(CustomerContext);
   if (!context) throw new Error("useCustomerContext must be used within CustomerContextProvider");
   return context;
-}
-
-export function useOptionalCustomerContext() {
-  return useContext(CustomerContext);
 }

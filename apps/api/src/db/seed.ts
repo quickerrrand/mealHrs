@@ -1,7 +1,13 @@
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { runMigrations } from "./migrate";
+import { env, type Env } from "../env";
+import { encryptAccountNumber } from "../services/crypto";
+import { recomputeVendorRating } from "../services/reviews";
 import {
   getDb,
+  rowsOf,
+  orderItemsTable,
+  platformFlagsTable,
   usersTable,
   vendorsTable,
   vendorDeliveryZonesTable,
@@ -10,43 +16,60 @@ import {
   ordersTable,
   coverageHubsTable,
   auditLogsTable,
+  vendorOperatingHoursTable,
+  vendorApplicationsTable,
+  reviewsTable,
+  supportCasesTable,
+  savedPostsTable,
   postsTable,
-    vendorFollowsTable,
-    savedPostsTable,
-    postLikesTable,
-    postCommentsTable,
-    commentReactionsTable,
-  weeklyPlansTable,
-  weeklyPlanRequestsTable,
+  vendorFollowsTable,
 } from "./index";
 
-export async function seedDatabase() {
-  if (process.env.NODE_ENV === "production") {
-    throw new Error("Demo seeding is disabled in production.");
+// Fulfilment dates are ISO (YYYY-MM-DD), relative to seeding time so demo drops stay current.
+const isoDateInDays = (days: number): string => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]", "postgres", "db"]);
+
+/**
+ * H-10: the seed wipes every table. Allowed only outside production, and only against a local
+ * database (or embedded PGlite) unless ALLOW_DESTRUCTIVE_SEED=1. Throws with the reason otherwise.
+ */
+export function assertSeedAllowed(config: Pick<Env, "NODE_ENV" | "DATABASE_URL" | "ALLOW_DESTRUCTIVE_SEED">): void {
+  if (config.NODE_ENV === "production") throw new Error("Refusing to seed: NODE_ENV is production.");
+  // Tests always run on in-memory PGlite, whatever DATABASE_URL says.
+  if (config.NODE_ENV === "test" || !config.DATABASE_URL || config.ALLOW_DESTRUCTIVE_SEED) return;
+  let host = "";
+  try {
+    host = new URL(config.DATABASE_URL).hostname;
+  } catch {
+    // Unparseable URL: treat as remote.
   }
+  if (!LOCAL_HOSTS.has(host)) {
+    throw new Error("Refusing to seed a non-local database. Set ALLOW_DESTRUCTIVE_SEED=1 if you really mean it.");
+  }
+}
+
+// Reserved, non-dialable test numbers (H-23): +23480000000NN.
+const testPhone = (n: number) => `+2348000000${String(n).padStart(3, "0")}`;
+
+export async function seedDatabase() {
+  assertSeedAllowed(env);
   console.log("Starting idempotent database seeding...");
   const db = getDb();
 
   // 1. Ensure migrations / schema exist
   await runMigrations();
 
-  // 2. Safe teardown for idempotency (executed in child-to-parent order)
-  await db.delete(auditLogsTable);
-  await db.delete(weeklyPlanRequestsTable);
-  await db.delete(weeklyPlansTable);
-    await db.delete(commentReactionsTable);
-    await db.delete(postCommentsTable);
-    await db.delete(postLikesTable);
-    await db.delete(savedPostsTable);
-    await db.delete(postsTable);
-    await db.delete(vendorFollowsTable);
-  await db.delete(coverageHubsTable);
-  await db.delete(ordersTable);
-  await db.delete(mealDropsTable);
-  await db.delete(dishesTable);
-  await db.delete(vendorDeliveryZonesTable);
-  await db.delete(vendorsTable);
-  await db.delete(usersTable);
+  // 2. Wipe every app table. TRUNCATE skips the append-only row triggers (audit, ledger, events),
+  // which is why it is allowed only here, behind assertSeedAllowed.
+  const tables = await db.execute(
+    sql`SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'schema_migrations'`,
+  );
+  const rows = rowsOf<{ tablename: string }>(tables);
+  if (rows.length > 0) {
+    await db.execute(sql.raw(`TRUNCATE TABLE ${rows.map((r) => `"${r.tablename}"`).join(", ")} CASCADE`));
+  }
+  await db.insert(platformFlagsTable).values({ key: "checkout_frozen", enabled: false });
 
   // 3. Seed Users (Customers, Vendors, Admins)
   await db.insert(usersTable).values([
@@ -54,7 +77,7 @@ export async function seedDatabase() {
       id: "customer-teni",
       name: "Teni Adebayo",
       email: "teni@example.com",
-      phone: "+234 803 123 4567",
+      phone: testPhone(1),
       role: "customer",
       status: "active",
     },
@@ -62,7 +85,7 @@ export async function seedDatabase() {
       id: "customer-chidera",
       name: "Chidera Okafor",
       email: "chidera@example.com",
-      phone: "+234 802 987 6543",
+      phone: testPhone(2),
       role: "customer",
       status: "active",
     },
@@ -70,7 +93,7 @@ export async function seedDatabase() {
       id: "customer-adaeze",
       name: "Adaeze Nwosu",
       email: "adaeze@example.com",
-      phone: "+234 814 332 1199",
+      phone: testPhone(3),
       role: "customer",
       status: "restricted",
     },
@@ -78,7 +101,7 @@ export async function seedDatabase() {
       id: "admin-nneka",
       name: "Nneka Okafor",
       email: "nneka@mealhrs.com",
-      phone: "+234 801 000 0001",
+      phone: testPhone(4),
       role: "admin",
       status: "active",
     },
@@ -96,8 +119,6 @@ export async function seedDatabase() {
       state: "Lagos",
       category: "Nigerian kitchen",
       verified: true,
-      rating: "4.8",
-      reviewCount: 86,
       avatarUrl: "/assets/hero-jollof.png",
       coverUrl: "/assets/hero-jollof.png",
       acceptsOrders: true,
@@ -105,7 +126,7 @@ export async function seedDatabase() {
       status: "approved",
       cacNumber: "RC-1849201",
       bankName: "Access Bank",
-      accountNumber: "0123456789",
+      ...encryptAccountNumber("vendor-amaka", "0123456789"),
       accountName: "Amaka's Kitchen Ent",
       kitchenAddress: "14 Governor Road, Ikotun, Lagos",
     },
@@ -119,8 +140,6 @@ export async function seedDatabase() {
       state: "Lagos",
       category: "Soups & swallow",
       verified: true,
-      rating: "4.7",
-      reviewCount: 52,
       avatarUrl: "/assets/egusi-pounded-yam.png",
       coverUrl: "/assets/egusi-pounded-yam.png",
       acceptsOrders: true,
@@ -128,7 +147,7 @@ export async function seedDatabase() {
       status: "approved",
       cacNumber: "BN-982143",
       bankName: "Guaranty Trust Bank",
-      accountNumber: "0234567891",
+      ...encryptAccountNumber("vendor-mama-k", "0234567891"),
       accountName: "Mama Kemi Soups",
       kitchenAddress: "8 College Road, Egbe, Lagos",
     },
@@ -142,8 +161,6 @@ export async function seedDatabase() {
       state: "Lagos",
       category: "Bakery",
       verified: true,
-      rating: "4.9",
-      reviewCount: 41,
       avatarUrl: "/assets/bakery-drop.png",
       coverUrl: "/assets/bakery-drop.png",
       acceptsOrders: true,
@@ -151,7 +168,7 @@ export async function seedDatabase() {
       status: "approved",
       cacNumber: "RC-772109",
       bankName: "Zenith Bank",
-      accountNumber: "0345678912",
+      ...encryptAccountNumber("vendor-butter-crumb", "0345678912"),
       accountName: "Butter & Crumb Artisan Bakeries",
       kitchenAddress: "21 Adeniran Ogunsanya, Surulere, Lagos",
     },
@@ -165,8 +182,6 @@ export async function seedDatabase() {
       state: "Abuja (FCT)",
       category: "Grills & Suya",
       verified: true,
-      rating: "4.9",
-      reviewCount: 64,
       avatarUrl: "/assets/hero-jollof.png",
       coverUrl: "/assets/hero-jollof.png",
       acceptsOrders: true,
@@ -174,7 +189,7 @@ export async function seedDatabase() {
       status: "approved",
       cacNumber: "RC-223410",
       bankName: "United Bank for Africa",
-      accountNumber: "1029384756",
+      ...encryptAccountNumber("vendor-royal-suya", "1029384756"),
       accountName: "Royal Suya & Spices Ltd",
       kitchenAddress: "Plot 12 Adetokunbo Ademola Crescent, Wuse 2, Abuja",
     },
@@ -188,8 +203,6 @@ export async function seedDatabase() {
       state: "Rivers",
       category: "Bole & Seafood",
       verified: true,
-      rating: "4.8",
-      reviewCount: 39,
       avatarUrl: "/assets/egusi-pounded-yam.png",
       coverUrl: "/assets/egusi-pounded-yam.png",
       acceptsOrders: true,
@@ -197,7 +210,7 @@ export async function seedDatabase() {
       status: "approved",
       cacNumber: "RC-334190",
       bankName: "Stanbic IBTC",
-      accountNumber: "3049586712",
+      ...encryptAccountNumber("vendor-garden-city", "3049586712"),
       accountName: "Garden City Delicacies",
       kitchenAddress: "5 Tombia Street, Old GRA, Port Harcourt",
     },
@@ -211,8 +224,6 @@ export async function seedDatabase() {
       state: "Oyo",
       category: "Amala & Abula",
       verified: true,
-      rating: "4.9",
-      reviewCount: 112,
       avatarUrl: "/assets/hero-jollof.png",
       coverUrl: "/assets/hero-jollof.png",
       acceptsOrders: true,
@@ -220,11 +231,22 @@ export async function seedDatabase() {
       status: "approved",
       cacNumber: "RC-441098",
       bankName: "Wema Bank",
-      accountNumber: "4059687123",
+      ...encryptAccountNumber("vendor-amala-skye", "4059687123"),
       accountName: "Oyo Heritage Foods Ltd",
       kitchenAddress: "14 Secretariat Road, Bodija, Ibadan",
     },
   ]);
+
+  // 4b. Vendor owner account (needs the vendor row for users.vendor_id)
+  await db.insert(usersTable).values({
+    id: "vendor-owner-amaka",
+    name: "Amaka Eze",
+    email: "amaka@amakaskitchen.ng",
+    phone: testPhone(5),
+    role: "vendor",
+    status: "active",
+    vendorId: "vendor-amaka",
+  });
 
   // 5. Seed Vendor Delivery Zones
   await db.insert(vendorDeliveryZonesTable).values([
@@ -235,9 +257,9 @@ export async function seedDatabase() {
       name: "Ikotun",
       state: "Lagos",
       enabled: true,
-      deliveryFeeNgn: 800,
+      deliveryFeeKobo: 80_000,
       estimate: "30–45 min",
-      minimumOrderNgn: 2500,
+      minimumOrderKobo: 250_000,
       immediateEnabled: true,
       scheduledEnabled: true,
     },
@@ -248,9 +270,9 @@ export async function seedDatabase() {
       name: "Egbe",
       state: "Lagos",
       enabled: true,
-      deliveryFeeNgn: 900,
+      deliveryFeeKobo: 90_000,
       estimate: "35–50 min",
-      minimumOrderNgn: 2500,
+      minimumOrderKobo: 250_000,
       immediateEnabled: true,
       scheduledEnabled: true,
     },
@@ -261,9 +283,9 @@ export async function seedDatabase() {
       name: "Wuse 2",
       state: "Abuja (FCT)",
       enabled: true,
-      deliveryFeeNgn: 1000,
+      deliveryFeeKobo: 100_000,
       estimate: "25–40 min",
-      minimumOrderNgn: 3000,
+      minimumOrderKobo: 300_000,
       immediateEnabled: true,
       scheduledEnabled: true,
     },
@@ -274,9 +296,9 @@ export async function seedDatabase() {
       name: "Old GRA",
       state: "Rivers",
       enabled: true,
-      deliveryFeeNgn: 900,
+      deliveryFeeKobo: 90_000,
       estimate: "35–50 min",
-      minimumOrderNgn: 2500,
+      minimumOrderKobo: 250_000,
       immediateEnabled: true,
       scheduledEnabled: true,
     },
@@ -287,9 +309,9 @@ export async function seedDatabase() {
       name: "Bodija",
       state: "Oyo",
       enabled: true,
-      deliveryFeeNgn: 600,
+      deliveryFeeKobo: 60_000,
       estimate: "20–35 min",
-      minimumOrderNgn: 2000,
+      minimumOrderKobo: 200_000,
       immediateEnabled: true,
       scheduledEnabled: true,
     },
@@ -304,7 +326,7 @@ export async function seedDatabase() {
       slug: "smoky-party-jollof-chicken",
       description: "Firewood party-style jollof rice paired with succulent herb-marinated grilled chicken.",
       category: "Rice",
-      priceNgn: 4500,
+      priceKobo: 450000,
       imageUrl: "/assets/hero-jollof.png",
       allergens: '["gluten"]',
       isAvailable: true,
@@ -316,7 +338,7 @@ export async function seedDatabase() {
       slug: "rich-egusi-soup-pounded-yam",
       description: "Thick hand-ground melon seed soup with stockfish, dry fish, uziza leaves, and fluffy pounded yam.",
       category: "Soups & swallow",
-      priceNgn: 5200,
+      priceKobo: 520000,
       imageUrl: "/assets/egusi-pounded-yam.png",
       allergens: '["fish"]',
       isAvailable: true,
@@ -328,7 +350,7 @@ export async function seedDatabase() {
       slug: "artisan-sourdough-bread",
       description: "Crispy crust and airy crumb baked in stone deck ovens using wild yeast starter.",
       category: "Bakery",
-      priceNgn: 3800,
+      priceKobo: 380000,
       imageUrl: "/assets/bakery-drop.png",
       allergens: '["gluten"]',
       isAvailable: true,
@@ -340,7 +362,7 @@ export async function seedDatabase() {
       slug: "abuja-special-suya-kilishi",
       description: "Tender flank steak infused with yaji spice rub, charred to perfection with red onions and tomatoes.",
       category: "Grills",
-      priceNgn: 6500,
+      priceKobo: 650000,
       imageUrl: "/assets/hero-jollof.png",
       allergens: '["peanuts"]',
       isAvailable: true,
@@ -352,7 +374,7 @@ export async function seedDatabase() {
       slug: "ph-bole-grilled-fish-combo",
       description: "Caramelized roasted yellow plantain, whole charcoal-grilled mackerel, and signature spicy palm sauce.",
       category: "Street food",
-      priceNgn: 5500,
+      priceKobo: 550000,
       imageUrl: "/assets/egusi-pounded-yam.png",
       allergens: '["fish"]',
       isAvailable: true,
@@ -364,7 +386,7 @@ export async function seedDatabase() {
       slug: "amala-abula-goat-meat",
       description: "Smooth black yam flour swallow bathed in yellow gbegiri bean broth and dark green ewedu sauce.",
       category: "Traditional swallow",
-      priceNgn: 4800,
+      priceKobo: 480000,
       imageUrl: "/assets/hero-jollof.png",
       allergens: '[]',
       isAvailable: true,
@@ -372,21 +394,17 @@ export async function seedDatabase() {
   ]);
 
   // 7. Seed Meal Drops (Pre-Order Batches with Countdown Timers)
-  await db.insert(postsTable).values([
-    { id: "post-amaka-jollof", vendorId: "vendor-amaka", caption: "Party jollof fresh from our kitchen, with grilled chicken on the side.", mediaJson: JSON.stringify({ kind: "image", src: "/assets/hero-jollof.png", width: 1080, height: 1350, alt: "Jollof rice with grilled chicken" }), linkedOfferId: "offer-dish-jollof-chicken", status: "published", publishedAt: new Date("2026-11-20T12:00:00Z") },
-    { id: "post-mama-egusi", vendorId: "vendor-mama-k", caption: "A warming bowl of egusi and pounded yam for the weekend.", mediaJson: JSON.stringify({ kind: "image", src: "/assets/egusi-pounded-yam.png", width: 1080, height: 1350, alt: "Egusi soup and pounded yam" }), linkedOfferId: "offer-dish-egusi-pounded-yam", status: "published", publishedAt: new Date("2026-11-21T12:00:00Z") },
-    { id: "post-butter-draft", vendorId: "vendor-butter-crumb", caption: "The next sourdough batch is almost ready.", mediaJson: JSON.stringify({ kind: "image", src: "/assets/bakery-drop.png", width: 1080, height: 1350, alt: "Freshly baked bread" }), status: "draft" },
-  ]);
   await db.insert(mealDropsTable).values([
     {
       id: "drop-amaka-sunday",
       vendorId: "vendor-amaka",
       dishId: "dish-jollof-chicken",
       title: "Sunday Family Jollof Feast Batch",
-      batchDate: "Sunday, Nov 29",
+      batchDate: isoDateInDays(4),
       cutoffTime: "Saturday 12:00 PM",
       portionsMax: 40,
       portionsReserved: 28,
+      cutoffAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000),
       status: "open",
     },
     {
@@ -394,10 +412,11 @@ export async function seedDatabase() {
       vendorId: "vendor-mama-k",
       dishId: "dish-egusi-pounded-yam",
       title: "Weekend Owerri Fisherman Pot Drop",
-      batchDate: "Friday, Nov 27",
+      batchDate: isoDateInDays(3),
       cutoffTime: "Thursday 4:00 PM",
       portionsMax: 25,
       portionsReserved: 19,
+      cutoffAt: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000),
       status: "open",
     },
     {
@@ -405,7 +424,7 @@ export async function seedDatabase() {
       vendorId: "vendor-butter-crumb",
       dishId: "dish-artisan-sourdough",
       title: "Saturday French Butter Brioche Drop",
-      batchDate: "Saturday, Nov 28",
+      batchDate: isoDateInDays(2),
       cutoffTime: "Friday 8:00 PM",
       portionsMax: 30,
       portionsReserved: 30,
@@ -413,7 +432,7 @@ export async function seedDatabase() {
     },
   ]);
 
-  // 8. Seed Orders
+  // 8. Seed Orders (integer kobo; total = subtotal + delivery + service + tip)
   await db.insert(ordersTable).values([
     {
       id: "order-mh-20481",
@@ -421,20 +440,19 @@ export async function seedDatabase() {
       customerId: "customer-teni",
       vendorId: "vendor-amaka",
       vendorName: "Amaka's Kitchen",
-      totalNgn: 12400,
-      subtotalNgn: 11300,
-      deliveryFeeNgn: 800,
-      packagingFeeNgn: 300,
       fulfillmentMode: "delivery",
+      orderStatus: "preparing",
       fulfillmentStatus: "preparing",
       paymentStatus: "paid",
+      subtotalKobo: 900_000,
+      deliveryFeeKobo: 80_000,
+      serviceFeeKobo: 30_000,
+      totalKobo: 1_010_000,
       deliveryAddress: "12 Community Road, Ikotun, Lagos",
       customerName: "Teni Adebayo",
-      customerPhone: "+234 803 123 4567",
-      paystackReference: "pstk_live_8392019482",
-      items: JSON.stringify([
-        { id: "item-1", name: "Smoky Party Jollof & Grilled Chicken", quantity: 2, unitPrice: 4500 },
-      ]),
+      customerPhone: testPhone(1),
+      paymentProvider: "simulator",
+      paymentReference: "seed-ref-20481",
     },
     {
       id: "order-mh-20482",
@@ -442,22 +460,118 @@ export async function seedDatabase() {
       customerId: "customer-chidera",
       vendorId: "vendor-mama-k",
       vendorName: "Mama K's Soups",
-      totalNgn: 8600,
-      subtotalNgn: 7500,
-      deliveryFeeNgn: 800,
-      packagingFeeNgn: 300,
       fulfillmentMode: "delivery",
-      fulfillmentStatus: "received",
+      orderStatus: "confirmed",
+      fulfillmentStatus: "scheduled",
       paymentStatus: "paid",
+      subtotalKobo: 520_000,
+      deliveryFeeKobo: 80_000,
+      serviceFeeKobo: 30_000,
+      totalKobo: 630_000,
       deliveryAddress: "18 Allen Avenue, Ikeja, Lagos",
       customerName: "Chidera Okafor",
-      customerPhone: "+234 802 987 6543",
-      paystackReference: "pstk_live_9201928471",
-      items: JSON.stringify([
-        { id: "item-2", name: "Rich Egusi Soup & Hot Pounded Yam", quantity: 1, unitPrice: 5200 },
-      ]),
+      customerPhone: testPhone(2),
+      paymentProvider: "simulator",
+      paymentReference: "seed-ref-20482",
     },
   ]);
+  await db.insert(orderItemsTable).values([
+    {
+      orderId: "order-mh-20481",
+      offerId: "offer-dish-jollof-chicken",
+      dishId: "dish-jollof-chicken",
+      name: "Smoky Party Jollof & Grilled Chicken",
+      quantity: 2,
+      unitKobo: 450_000,
+      lineKobo: 900_000,
+    },
+    {
+      orderId: "order-mh-20482",
+      offerId: "offer-dish-egusi-pounded-yam",
+      dishId: "dish-egusi-pounded-yam",
+      name: "Rich Egusi Soup & Hot Pounded Yam",
+      quantity: 1,
+      unitKobo: 520_000,
+      lineKobo: 520_000,
+    },
+  ]);
+
+  // 8b. Completed (delivered) orders: verified purchases that carry the seeded reviews.
+  const DAY = 24 * 60 * 60 * 1000;
+  const delivered = [
+    { id: "order-mh-20470", ref: "MH-20470", customer: "customer-teni", name: "Teni Adebayo", phone: 1, vendor: "vendor-amaka", vendorName: "Amaka's Kitchen", dish: "dish-jollof-chicken", dishName: "Smoky Party Jollof & Grilled Chicken", unit: 450_000, mode: "delivery" as const, daysAgo: 9 },
+    { id: "order-mh-20471", ref: "MH-20471", customer: "customer-chidera", name: "Chidera Okafor", phone: 2, vendor: "vendor-amaka", vendorName: "Amaka's Kitchen", dish: "dish-jollof-chicken", dishName: "Smoky Party Jollof & Grilled Chicken", unit: 450_000, mode: "delivery" as const, daysAgo: 6 },
+    { id: "order-mh-20472", ref: "MH-20472", customer: "customer-chidera", name: "Chidera Okafor", phone: 2, vendor: "vendor-mama-k", vendorName: "Mama K's Soups", dish: "dish-egusi-pounded-yam", dishName: "Rich Egusi Soup & Hot Pounded Yam", unit: 520_000, mode: "delivery" as const, daysAgo: 4 },
+    // Delivered but not yet reviewed: the customer can leave a review in the demo.
+    { id: "order-mh-20473", ref: "MH-20473", customer: "customer-teni", name: "Teni Adebayo", phone: 1, vendor: "vendor-butter-crumb", vendorName: "Butter & Crumb", dish: "dish-artisan-sourdough", dishName: "Slow-Fermented Artisan Sourdough", unit: 380_000, mode: "pickup" as const, daysAgo: 2 },
+  ];
+  await db.insert(ordersTable).values(
+    delivered.map((o) => {
+      const deliveryFeeKobo = o.mode === "delivery" ? 80_000 : 0;
+      return {
+        id: o.id,
+        reference: o.ref,
+        customerId: o.customer,
+        vendorId: o.vendor,
+        vendorName: o.vendorName,
+        fulfillmentMode: o.mode,
+        orderStatus: "ready" as const,
+        fulfillmentStatus: "delivered" as const,
+        paymentStatus: "paid" as const,
+        subtotalKobo: o.unit,
+        deliveryFeeKobo,
+        serviceFeeKobo: 30_000,
+        totalKobo: o.unit + deliveryFeeKobo + 30_000,
+        deliveryAddress: o.mode === "delivery" ? "12 Community Road, Ikotun, Lagos" : null,
+        customerName: o.name,
+        customerPhone: testPhone(o.phone),
+        paymentProvider: "simulator" as const,
+        paymentReference: `seed-ref-${o.ref.slice(3)}`,
+        createdAt: new Date(Date.now() - o.daysAgo * DAY),
+      };
+    }),
+  );
+  await db.insert(orderItemsTable).values(
+    delivered.map((o) => ({ orderId: o.id, offerId: `offer-${o.dish}`, dishId: o.dish, name: o.dishName, quantity: 1, unitKobo: o.unit, lineKobo: o.unit })),
+  );
+
+  // 8c. Verified-purchase reviews; vendors.rating / review_count are computed from them (never hard-coded).
+  await db.insert(reviewsTable).values([
+    { createdAt: new Date(Date.now() - 8 * DAY), id: "review-seed-1", orderId: "order-mh-20470", vendorId: "vendor-amaka", customerId: "customer-teni", rating: 5, comment: "Smoky and well seasoned. Arrived hot." },
+    { createdAt: new Date(Date.now() - 5 * DAY), id: "review-seed-2", orderId: "order-mh-20471", vendorId: "vendor-amaka", customerId: "customer-chidera", rating: 4, comment: "Great jollof, chicken could be bigger." },
+    { createdAt: new Date(Date.now() - 3 * DAY), id: "review-seed-3", orderId: "order-mh-20472", vendorId: "vendor-mama-k", customerId: "customer-chidera", rating: 5, comment: "Proper egusi. Will order again." },
+  ]);
+  for (const vendorId of ["vendor-amaka", "vendor-mama-k"]) await recomputeVendorRating(db, vendorId);
+
+  // 8d. One stored post per approved kitchen, keeping the "post-<vendorId>" ids saves and e2e flows use.
+  const approved: (typeof vendorsTable.$inferSelect)[] = await db.select().from(vendorsTable).where(eq(vendorsTable.status, "approved"));
+  const seededDishes: (typeof dishesTable.$inferSelect)[] = await db.select().from(dishesTable);
+  await db.insert(postsTable).values(
+    // Staggered so the feed keeps the kitchens' seed order (newest first).
+    approved.map((vendor, index) => {
+      const dish = seededDishes.find((d) => d.vendorId === vendor.id && !d.archivedAt);
+      return {
+        id: `post-${vendor.id}`,
+        vendorId: vendor.id,
+        caption: vendor.description,
+        media: { kind: "image" as const, src: dish?.imageUrl || vendor.coverUrl || "/assets/hero-jollof.png", width: 1080, height: 1920, alt: `${vendor.name} featured dish` },
+        linkedOfferId: dish ? `offer-${dish.id}` : null,
+        status: "published" as const,
+        publishedAt: new Date(Date.now() - index * 60_000),
+      };
+    }),
+  );
+
+  // 8e. Saves/follows and a support case.
+  await db.insert(vendorFollowsTable).values({ userId: "customer-teni", vendorId: "vendor-amaka" });
+  await db.insert(savedPostsTable).values({ userId: "customer-teni", postId: "post-vendor-mama-k" });
+  await db.insert(supportCasesTable).values({
+    id: "case-seed-1",
+    userId: "customer-chidera",
+    orderId: "order-mh-20482",
+    category: "delivery",
+    message: "The rider called but could not find the gate. Please advise on the delivery time.",
+  });
 
   // 9. Seed Coverage Hubs Directory
   await db.insert(coverageHubsTable).values([
@@ -526,6 +640,39 @@ export async function seedDatabase() {
     },
   ]);
 
+  // 9b. Weekly hours (Africa/Lagos): Amala Skye 07:00–22:00, closed Sundays. Other kitchens have no hours set (= no limit).
+  await db.insert(vendorOperatingHoursTable).values(
+    [0, 1, 2, 3, 4, 5, 6].map((day) => ({ vendorId: "vendor-amala-skye", day, openTime: "07:00", closeTime: "22:00", closed: day === 0 })),
+  );
+
+  // 9c. A kitchen application awaiting admin review (applicant: a reserved test number; not public until approved).
+  await db.insert(usersTable).values({ id: "customer-bisi", name: "Bisi Lawal", phone: testPhone(6), role: "customer", status: "active" });
+  await db.insert(vendorsTable).values({
+    id: "vendor-bisi-bowls",
+    slug: "bisi-bowls",
+    name: "Bisi's Bowls",
+    handle: "@bisi-bowls",
+    description: "",
+    publicArea: "Surulere, Lagos",
+    state: "Lagos",
+    category: "Rice bowls",
+    avatarUrl: "",
+    coverUrl: "",
+    status: "pending_review",
+    verified: false,
+    bankName: "Access Bank",
+    ...encryptAccountNumber("vendor-bisi-bowls", "0000000017"),
+    accountName: "Bisi Lawal",
+    kitchenAddress: "3 Test Close, Surulere, Lagos",
+    hygieneCertNumber: "TEST-HYG-0001",
+  });
+  await db.insert(vendorApplicationsTable).values({
+    id: "application-seed-bisi",
+    userId: "customer-bisi",
+    vendorId: "vendor-bisi-bowls",
+    areaIds: ["area-surulere"],
+  });
+
   // 10. Seed Audit Logs
   await db.insert(auditLogsTable).values([
     {
@@ -567,10 +714,6 @@ export async function seedDatabase() {
 
 // Allow direct CLI execution
 if (process.argv[1]?.includes("seed.ts")) {
-  if (process.env.SEED_DEMO_DATA !== "1") {
-    console.error("Set SEED_DEMO_DATA=1 to replace local data with demo fixtures.");
-    process.exit(1);
-  }
   seedDatabase()
     .then(() => process.exit(0))
     .catch((err) => {

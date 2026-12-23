@@ -2,11 +2,24 @@ import { describe, expect, it, beforeAll, afterAll } from "vitest";
 import { buildServer } from "./server";
 import { seedDatabase } from "./db/seed";
 import type { FastifyInstance } from "fastify";
-import crypto from "node:crypto";
-import { getDb, sessionsTable } from "./db";
+import type { CheckoutResponse, FeedItem, MealListing, Page } from "@mealhrs/contracts";
+import type {
+  AdminDashboardSnapshot,
+  Cart,
+  CustomerAddress,
+  CustomerProfile,
+  DeliveryEligibility,
+  Dish,
+  MealDrop,
+  MenuOffer,
+  Order,
+  Vendor,
+  VendorDashboardSnapshot,
+} from "@mealhrs/domain";
+import { authHeaderFor, present } from "./test-helpers";
 
 // Adapter function identical to apps/web/src/lib/http-repositories.ts
-function createHttpRepositories(baseUrl: string, cookie?: string) {
+function createHttpRepositories(baseUrl: string) {
   const normalizedBase = baseUrl.replace(/\/+$/, "");
 
   async function fetchApi<T>(path: string, init?: RequestInit) {
@@ -15,7 +28,6 @@ function createHttpRepositories(baseUrl: string, cookie?: string) {
       ...init,
       headers: {
         "Content-Type": "application/json",
-        ...(cookie ? { Cookie: cookie } : {}),
         ...(init?.headers ?? {}),
       },
     });
@@ -30,36 +42,36 @@ function createHttpRepositories(baseUrl: string, cookie?: string) {
   return {
     discovery: {
       getFeed: ({ mode, areaId }: { mode: string; areaId: string }) =>
-        fetchApi<any>(`/v1/discovery/feed?mode=${mode}&areaId=${areaId}`),
+        fetchApi<Page<FeedItem>>(`/v1/discovery/feed?mode=${mode}&areaId=${areaId}`),
       search: ({ query, areaId }: { query: string; areaId: string }) =>
-        fetchApi<any>(`/v1/discovery/search?query=${encodeURIComponent(query)}&areaId=${encodeURIComponent(areaId)}`),
-      getSavedPosts: () => fetchApi<any>(`/v1/discovery/saved-posts`),
-      getFollowedVendors: () => fetchApi<any>(`/v1/discovery/followed-vendors`),
+        fetchApi<{ vendors: Vendor[]; dishes: { dish: Dish }[] }>(`/v1/discovery/search?query=${encodeURIComponent(query)}&areaId=${encodeURIComponent(areaId)}`),
+      getSavedPosts: () => fetchApi<FeedItem[]>(`/v1/discovery/saved-posts`),
+      getFollowedVendors: () => fetchApi<Vendor[]>(`/v1/discovery/followed-vendors`),
     },
     catalog: {
-      listMeals: () => fetchApi<any>(`/v1/catalog/meals`),
-      getVendorBySlug: (slug: string) => fetchApi<any>(`/v1/catalog/vendors/${encodeURIComponent(slug)}`),
-      getVendorMenu: (vendorId: string) => fetchApi<any>(`/v1/catalog/vendors/${encodeURIComponent(vendorId)}/menu`),
-      getVendorMealDrops: (vendorId: string) => fetchApi<any>(`/v1/catalog/vendors/${encodeURIComponent(vendorId)}/meal-drops`),
+      listMeals: () => fetchApi<MealListing[]>(`/v1/catalog/meals`),
+      getVendorBySlug: (slug: string) => fetchApi<Vendor>(`/v1/catalog/vendors/${encodeURIComponent(slug)}`),
+      getVendorMenu: (vendorId: string) => fetchApi<{ dish: Dish; offer: MenuOffer }[]>(`/v1/catalog/vendors/${encodeURIComponent(vendorId)}/menu`),
+      getVendorMealDrops: (vendorId: string) => fetchApi<MealDrop[]>(`/v1/catalog/vendors/${encodeURIComponent(vendorId)}/meal-drops`),
     },
     delivery: {
-      getAreas: () => fetchApi<any>(`/v1/delivery/areas`),
+      getAreas: () => fetchApi<{ id: string; name: string; state: string }[]>(`/v1/delivery/areas`),
       checkEligibility: ({ vendorId, areaId }: { vendorId: string; areaId: string }) =>
-        fetchApi<any>(`/v1/delivery/eligibility?vendorId=${encodeURIComponent(vendorId)}&areaId=${encodeURIComponent(areaId)}`),
+        fetchApi<DeliveryEligibility>(`/v1/delivery/eligibility?vendorId=${encodeURIComponent(vendorId)}&areaId=${encodeURIComponent(areaId)}`),
     },
     commerce: {
-      getCart: () => fetchApi<any>(`/v1/cart`),
-      getOrders: () => fetchApi<any>(`/v1/orders`),
+      getCart: () => fetchApi<Cart>(`/v1/cart`),
+      getOrders: () => fetchApi<Order[]>(`/v1/orders`),
     },
     account: {
-      getProfile: () => fetchApi<any>(`/v1/account/profile`),
-      getAddresses: () => fetchApi<any>(`/v1/account/addresses`),
+      getProfile: () => fetchApi<CustomerProfile>(`/v1/account/profile`),
+      getAddresses: () => fetchApi<CustomerAddress[]>(`/v1/account/addresses`),
     },
     vendor: {
-      getDashboard: () => fetchApi<any>(`/v1/vendor/dashboard`),
+      getDashboard: () => fetchApi<VendorDashboardSnapshot>(`/v1/vendor/dashboard`),
     },
     admin: {
-      getDashboard: () => fetchApi<any>(`/v1/admin/dashboard`),
+      getDashboard: () => fetchApi<AdminDashboardSnapshot>(`/v1/admin/dashboard`),
     },
   };
 }
@@ -67,21 +79,9 @@ function createHttpRepositories(baseUrl: string, cookie?: string) {
 describe("Full-Stack End-to-End Live Integration Verification", () => {
   let app: FastifyInstance;
   let serverUrl: string;
-  let customerCookie: string;
-  let adminCookie: string;
-  let priorPaystackSecret: string | undefined;
 
   beforeAll(async () => {
     await seedDatabase();
-    priorPaystackSecret = process.env.PAYSTACK_SECRET_KEY;
-    delete process.env.PAYSTACK_SECRET_KEY;
-    const issue = async (userId: string) => {
-      const token = crypto.randomBytes(32).toString("hex");
-      await getDb().insert(sessionsTable).values({ tokenHash: crypto.createHash("sha256").update(token).digest("hex"), userId, expiresAt: new Date(Date.now() + 60_000) });
-      return `mealhrs_session=${token}`;
-    };
-    customerCookie = await issue("customer-teni");
-    adminCookie = await issue("admin-nneka");
     app = buildServer();
     // Listen on an ephemeral random OS port (0)
     await app.listen({ port: 0, host: "127.0.0.1" });
@@ -93,8 +93,6 @@ describe("Full-Stack End-to-End Live Integration Verification", () => {
 
   afterAll(async () => {
     await app.close();
-    if (priorPaystackSecret === undefined) delete process.env.PAYSTACK_SECRET_KEY;
-    else process.env.PAYSTACK_SECRET_KEY = priorPaystackSecret;
   });
 
   it("End-to-End: Web client queries Discovery feed via HTTP and retrieves DB-seeded kitchen reels", async () => {
@@ -104,9 +102,10 @@ describe("Full-Stack End-to-End Live Integration Verification", () => {
     expect(feed.ok).toBe(true);
     if (feed.ok) {
       expect(feed.data.items.length).toBeGreaterThanOrEqual(1);
-      const amaka = feed.data.items.find((item: { vendor: { slug: string } }) => item.vendor.slug === "amakas-kitchen");
-      expect(amaka?.vendor.name).toBe("Amaka's Kitchen");
-      expect(amaka?.dish.name).toContain("Jollof");
+      const first = present(feed.data.items[0]);
+      expect(first.vendor.name).toBe("Amaka's Kitchen");
+      expect(first.vendor.slug).toBe("amakas-kitchen");
+      expect(first.dish?.name).toContain("Jollof");
     }
   });
 
@@ -120,8 +119,7 @@ describe("Full-Stack End-to-End Live Integration Verification", () => {
     });
     expect(eligibleRes.ok).toBe(true);
     if (eligibleRes.ok) {
-      expect(eligibleRes.data.status).toBe("eligible");
-      expect(eligibleRes.data.deliveryFee.amount).toBe(800);
+      expect(eligibleRes.data).toMatchObject({ status: "eligible", deliveryFee: { amount: 800 } });
     }
 
     // Ikeja zone is outside area for Amaka's Kitchen
@@ -136,49 +134,47 @@ describe("Full-Stack End-to-End Live Integration Verification", () => {
   });
 
   it("End-to-End: Web client fetches Super Admin dashboard and validates nationwide hub state", async () => {
-    const repos = createHttpRepositories(serverUrl, adminCookie);
-    const adminRes = await repos.admin.getDashboard();
+    const repos = createHttpRepositories(serverUrl);
+    expect((await repos.admin.getDashboard()).ok).toBe(false); // anonymous → 401
 
-    expect(adminRes.ok).toBe(true);
-    if (adminRes.ok) {
-      expect(adminRes.data.access.name).toBe("Nneka Okafor");
-      expect(adminRes.data.access.role).toBe("super_admin");
-      expect(adminRes.data.deliveryZones.length).toBeGreaterThanOrEqual(6);
-      expect(adminRes.data.vendors.length).toBeGreaterThanOrEqual(6);
-      expect(adminRes.data.analytics.gmvToday.amount).toBe(94500);
-    }
+    const res = await fetch(`${serverUrl}/v1/admin/dashboard`, { headers: await authHeaderFor("admin-nneka") });
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as AdminDashboardSnapshot;
+    expect(data.access.name).toBe("Nneka Okafor");
+    expect(data.access.role).toBe("super_admin");
+    expect(data.deliveryZones.length).toBeGreaterThanOrEqual(6);
+    expect(data.vendors.length).toBeGreaterThanOrEqual(6);
+    // Computed from paid orders, never a hard-coded figure.
+    expect(present(data.finance.grossOrderValue).amount).toBeGreaterThanOrEqual(16_400);
   });
 
-  it("End-to-End: Web client executes checkout and verifies newly placed order in database", async () => {
-    // 1. Post checkout directly to API
+  it("End-to-End: signed-in checkout over HTTP is priced by the server and listed only for its owner", async () => {
+    const auth = await authHeaderFor("customer-teni");
     const res = await fetch(`${serverUrl}/v1/orders/checkout`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Cookie: customerCookie },
+      headers: { "Content-Type": "application/json", ...auth },
       body: JSON.stringify({
-        clientRequestId: crypto.randomUUID(),
         vendorId: "vendor-amaka",
+        orderingMode: "immediate",
         fulfillmentMode: "delivery",
         areaId: "area-ikotun",
-        deliveryAddress: "12 Community Road, Ikotun, Lagos",
-        items: [{ dishId: "dish-jollof-chicken", quantity: 2 }],
+        deliveryAddress: "5 Community Road, Ikotun, Lagos",
+        idempotencyKey: "6f1d2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b",
+        items: [{ offerId: "offer-dish-jollof-chicken", quantity: 2 }],
+        totalNgn: 1, // ignored: the server prices from the DB
       }),
     });
-
     expect(res.status).toBe(201);
-    const data = await res.json();
-    expect(data.success).toBe(true);
-    expect(data.order.reference).toMatch(/^MH-[A-F0-9]{16}$/);
+    const data = (await res.json()) as CheckoutResponse;
+    expect(data.order.reference).toMatch(/^MH-[A-Z2-9]{8}$/);
+    expect(data.order.paymentStatus).toBe("pending");
+    // 2 × ₦4,500 + ₦800 delivery + ₦300 service fee
+    expect(data.order.total.amount).toBe(10100);
 
-    // 2. Query orders via repository adapter
-    const repos = createHttpRepositories(serverUrl, customerCookie);
-    const ordersRes = await repos.commerce.getOrders();
-    expect(ordersRes.ok).toBe(true);
-    if (ordersRes.ok) {
-      const match = ordersRes.data.find((o: any) => o.reference === data.order.reference);
-      expect(match).toBeDefined();
-      expect(match.vendorName).toBe("Amaka's Kitchen");
-      expect(match.total.amount).toBeGreaterThan(0);
-      expect(match.paymentStatus).toBe("pending");
-    }
+    const mine = (await (await fetch(`${serverUrl}/v1/orders`, { headers: auth })).json()) as Order[];
+    expect(mine.some((o) => o.reference === data.order.reference)).toBe(true);
+    const other = (await (await fetch(`${serverUrl}/v1/orders`, { headers: await authHeaderFor("customer-chidera") })).json()) as Order[];
+    expect(other.some((o) => o.reference === data.order.reference)).toBe(false);
+    expect((await fetch(`${serverUrl}/v1/orders`)).status).toBe(401);
   });
 });

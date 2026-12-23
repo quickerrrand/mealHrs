@@ -1,11 +1,69 @@
 "use client";
 
-import { Bell, ChevronRight } from "lucide-react";
+import type { Notification } from "@mealhrs/contracts";
+import { Bell } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
-import styles from "../discovery/discovery.module.css";
+import { Notice } from "@/components/ui/notice";
+import { Status } from "@/components/ui/status";
+import { markNotificationReadAction } from "./actions";
 
-const items=[{href:"/orders/order-mh-20481",title:"Your order is preparing",copy:"Amaka's Kitchen started preparing order MH-20481.",time:"12 minutes ago",unread:true},{href:"/drops/drop-sunday-jollof",title:"Sunday Party Jollof is open",copy:"Pre-order before Saturday at 6:00 PM WAT.",time:"2 hours ago",unread:true},{href:"/dishes/dish-jollof-chicken",title:"A saved meal is available",copy:"Jollof Rice & Chicken is accepting orders now.",time:"Yesterday",unread:false}];
-export function NotificationsList(){const [error,setError]=useState(false);const [read,setRead]=useState(false);return <><div className={styles.stateTools}><label className={styles.field}><span className="sr-only">Preview state</span><select className={styles.select} value={error?"error":"content"} onChange={e=>setError(e.target.value==="error")} aria-label="Preview notifications state"><option value="content">Notifications</option><option value="error">Error</option></select></label><Button variant="ghost" size="sm" onClick={()=>setRead(true)}>Mark all read</Button></div>{error?<EmptyState icon={<Bell/>} title="We couldn't load updates" description="Your notifications are safe. Check your connection and try again." action={<Button onClick={()=>setError(false)}>Try again</Button>}/>:<section aria-live="polite"><h2 style={{fontSize:'.8rem'}}>Today</h2>{items.map(item=><Link className={`${styles.notification} ${item.unread&&!read?styles.unread:""}`} href={item.href} key={item.title}><div className={styles.notificationCopy}><strong>{item.title}</strong><p>{item.copy}</p><time>{item.time}</time></div><ChevronRight/></Link>)}</section>}</>}
+const formatTime = (iso: string) =>
+  new Date(iso).toLocaleString("en-NG", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Africa/Lagos" });
+
+/** In-app notifications from GET /v1/notifications. A notification is marked read only after the API confirms. */
+export function NotificationsList({ initialItems, previewMode = false }: Readonly<{ initialItems: readonly Notification[]; previewMode?: boolean }>) {
+  const [items, setItems] = useState(initialItems);
+  const [error, setError] = useState("");
+  const [pendingId, setPendingId] = useState<string | null>(null);
+
+  const markRead = async (id: string) => {
+    setPendingId(id);
+    setError("");
+    try {
+      const result = await markNotificationReadAction(id);
+      if (!result.ok) return setError(result.message);
+      const readAt = new Date().toISOString();
+      setItems((current) => current.map((item) => (item.id === id ? { ...item, readAt } : item)));
+    } catch {
+      setError("We couldn't reach MealHrs. Check your connection and try again.");
+    } finally {
+      setPendingId(null);
+    }
+  };
+
+  if (items.length === 0) {
+    return <EmptyState icon={<Bell />} title="No notifications yet" description="Payment, kitchen and refund updates for your orders will appear here." action={<Button asChild variant="secondary"><Link href="/orders">View your orders</Link></Button>} />;
+  }
+
+  return (
+    <div className="stack">
+      {previewMode ? <Notice>Frontend preview: these are sample notifications, not real order updates.</Notice> : null}
+      {error ? <Notice tone="danger">{error}</Notice> : null}
+      <ul className="stack" aria-label="Notifications" style={{ listStyle: "none", margin: 0, padding: 0 }}>
+        {items.map((item) => (
+          <li className="card" key={item.id} style={{ padding: 16 }}>
+            <div className="split">
+              <strong>{item.title}</strong>
+              {item.readAt ? <Status tone="neutral">Read</Status> : <Status>New</Status>}
+            </div>
+            <p style={{ margin: "6px 0" }}>{item.body}</p>
+            <div className="split">
+              <small><time dateTime={item.createdAt}>{formatTime(item.createdAt)}</time></small>
+              <div className="cluster">
+                {item.orderId ? <Button asChild size="sm" variant="ghost"><Link href={`/orders/${item.orderId}`}>View order</Link></Button> : null}
+                {item.readAt ? null : (
+                  <Button size="sm" variant="secondary" disabled={pendingId === item.id} onClick={() => void markRead(item.id)} aria-label={`Mark "${item.title}" as read`}>
+                    Mark as read
+                  </Button>
+                )}
+              </div>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

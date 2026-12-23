@@ -1,12 +1,13 @@
 "use client";
 
 import type { VendorDashboardSnapshot, VendorPostInsight } from "@mealhrs/domain";
-import type { VendorPostInput, VendorPostRecord, VendorPostResponse, VendorPostsResponse, VendorPostUpdate } from "@mealhrs/contracts";
+import type { VendorPostInput, VendorPostPatch, VendorPostRecord } from "@mealhrs/contracts";
 import Image from "next/image";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { Status } from "@/components/ui/status";
+import { deletePostAction, savePostAction } from "../post-actions";
 import styles from "./vendor-operations.module.css";
 
 type ContentTab = "composer" | "published" | "drafts";
@@ -21,6 +22,7 @@ type LocalPostItem = Readonly<{
   status: "published" | "draft" | "scheduled" | "hidden";
   linkedOfferId?: string | undefined;
   scheduledFor?: string | undefined;
+  hiddenByAdmin?: boolean;
   views: number;
   mealClicks: number;
   ordersAttributed: number;
@@ -34,12 +36,15 @@ export function VendorContentView({
   posts,
   postInsights = [],
   httpMode = false,
+  initialSavedPosts = [],
   now = "",
 }: Readonly<
   Pick<VendorDashboardSnapshot, "contentDrafts" | "menu" | "posts"> & {
     postInsights?: readonly VendorPostInsight[];
     mealDrops?: VendorDashboardSnapshot["mealDrops"];
+    /** HTTP mode: the kitchen's stored posts (GET /v1/vendor/posts). */
     httpMode?: boolean;
+    initialSavedPosts?: readonly VendorPostRecord[];
     now?: string;
   }
 >) {
@@ -57,9 +62,7 @@ export function VendorContentView({
   const [published, setPublished] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [replyDraft, setReplyDraft] = useState<Record<string, string>>({});
-  const [savedPosts, setSavedPosts] = useState<readonly VendorPostRecord[]>([]);
-  const [loading, setLoading] = useState(httpMode);
-  const [listError, setListError] = useState("");
+  const [savedPosts, setSavedPosts] = useState<readonly VendorPostRecord[]>(initialSavedPosts);
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -105,28 +108,14 @@ export function VendorContentView({
     return [...publishedEntries, ...draftEntries];
   });
 
-  useEffect(() => {
-    if (!httpMode) return;
-    let active = true;
-    void fetch("/api/vendor/posts", { cache: "no-store" })
-      .then(async (response) => {
-        if (!response.ok) throw new Error("Could not load saved posts.");
-        return response.json() as Promise<VendorPostsResponse>;
-      })
-      .then(({ items }) => { if (active) { setSavedPosts(items); setListError(""); } })
-      .catch(() => { if (active) setListError("Could not refresh saved posts. Try again later."); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [httpMode]);
-
-  const savedLibrary: readonly LocalPostItem[] = savedPosts.map(({ post, status, scheduledAt }) => {
+  const savedLibrary: readonly LocalPostItem[] = savedPosts.map(({ post, status, scheduledAt, hiddenByAdmin }) => {
     const linkedEntry = linkedMenu.find(({ offer }) => offer.id === post.linkedOfferId);
     const insight = postInsights.find((item) => item.postId === post.id);
     return {
       id: post.id, caption: post.caption, mediaKind: post.media.kind,
       imageUrl: post.media.kind === "carousel" ? post.media.items[0]?.src ?? "/assets/hero-jollof.png" : post.media.kind === "video" ? post.media.poster ?? post.media.src : post.media.src,
       linkedDishName: linkedEntry?.dish.name ?? "Unlinked", linkedOfferId: post.linkedOfferId,
-      status, scheduledFor: scheduledAt, views: insight?.views ?? 0,
+      status, scheduledFor: scheduledAt, hiddenByAdmin, views: insight?.views ?? 0,
       mealClicks: insight?.mealClicks ?? 0, ordersAttributed: insight?.ordersAttributed ?? 0,
       comments: insight?.comments ?? [],
     };
@@ -142,18 +131,23 @@ export function VendorContentView({
       : current.length < 4 ? [...current, imageUrl] : current);
   };
 
-  const requestPost = async (input: VendorPostInput | VendorPostUpdate, id?: string) => {
-    const response = await fetch(`/api/vendor/posts${id ? `/${encodeURIComponent(id)}` : ""}`, {
-      method: id ? "PATCH" : "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input),
-    });
-    if (!response.ok) {
-      const payload = await response.json().catch(() => ({})) as { error?: string | { message?: string } };
-      throw new Error(typeof payload.error === "string" ? payload.error : payload.error?.message || "Could not save post. Try again.");
-    }
-    const payload = await response.json() as VendorPostResponse;
-    if (!payload.item?.post?.id) throw new Error("The server did not return the saved post.");
-    setSavedPosts((current) => [payload.item, ...current.filter((entry) => entry.post.id !== payload.item.post.id)]);
-    return payload.item;
+  const requestPost = async (input: VendorPostInput | VendorPostPatch, id?: string) => {
+    const result = await savePostAction(id ?? null, input);
+    if (!result.ok) throw new Error(result.issues?.length ? `${result.message} ${result.issues.join(" ")}` : result.message);
+    setSavedPosts((current) => [result.data, ...current.filter((entry) => entry.post.id !== result.data.post.id)]);
+    return result.data;
+  };
+
+  const deleteSavedPost = async (item: LocalPostItem) => {
+    setFormError("");
+    setSaving(true);
+    try {
+      const result = await deletePostAction(item.id);
+      if (!result.ok) throw new Error(result.message);
+      setSavedPosts((current) => current.filter((entry) => entry.post.id !== item.id));
+      setFeedback("Post deleted.");
+    } catch (error) { setFormError(error instanceof Error ? error.message : "Could not delete post."); }
+    finally { setSaving(false); }
   };
 
   const saveHttpPost = async (status: VendorPostInput["status"]) => {
@@ -249,7 +243,7 @@ export function VendorContentView({
     setFeedback("Reply added in this frontend preview.");
   };
 
-  const isPublic = (item: LocalPostItem) => item.status === "published" || (httpMode && item.status === "scheduled" && Boolean(item.scheduledFor) && Date.parse(item.scheduledFor ?? "") <= Date.parse(now));
+  const isPublic = (item: LocalPostItem) => !item.hiddenByAdmin && (item.status === "published" || (httpMode && item.status === "scheduled" && Boolean(item.scheduledFor) && Date.parse(item.scheduledFor ?? "") <= Date.parse(now)));
   const publishedItems = visibleLibrary.filter(isPublic);
   const draftItems = visibleLibrary.filter((item) => !isPublic(item));
 
@@ -269,8 +263,6 @@ export function VendorContentView({
         </p>
       ) : null}
       {formError ? <Notice tone="danger">{formError}</Notice> : null}
-      {httpMode && listError ? <Notice tone="danger">{listError}</Notice> : null}
-      {httpMode && loading ? <p role="status">Loading saved posts…</p> : null}
 
       <div className={styles.tabs} role="tablist" aria-label="Content views">
         {(
@@ -453,13 +445,13 @@ export function VendorContentView({
         </div>
       ) : (
         <section className={styles.list} aria-label={tab === "published" ? "Published food posts" : "Drafts and scheduled posts"}>
-          {!loading && (tab === "published" ? publishedItems : draftItems).length === 0 ? <p>No {tab === "published" ? "published posts" : "drafts or scheduled posts"} yet.</p> : null}
+          {(tab === "published" ? publishedItems : draftItems).length === 0 ? <p>No {tab === "published" ? "published posts" : "drafts or scheduled posts"} yet.</p> : null}
           {(tab === "published" ? publishedItems : draftItems).map((item) => (
             <article className={`card ${styles.postLibraryCard}`} key={item.id}>
               <Image src={item.imageUrl} alt={item.linkedDishName} width={192} height={164} />
               <div>
                 <div className="cluster">
-                  <Status tone={isPublic(item) ? "success" : "warning"}>{isPublic(item) ? "published" : item.status}</Status>
+                  <Status tone={isPublic(item) ? "success" : item.hiddenByAdmin ? "danger" : "warning"}>{isPublic(item) ? "published" : item.hiddenByAdmin ? "Hidden by MealHrs" : item.status}</Status>
                   <span className={styles.previewPill}>{item.mediaKind}</span>
                   <span className={styles.reference}>{item.linkedDishName}</span>
                 </div>
@@ -534,7 +526,8 @@ export function VendorContentView({
                   Load in editor
                 </Button>
                 {httpMode && isPublic(item) ? <Button size="sm" variant="secondary" type="button" disabled={saving} onClick={() => void changeSavedStatus(item, "hidden")}>Hide</Button> : null}
-                {httpMode && !isPublic(item) ? <Button size="sm" variant="secondary" type="button" disabled={saving} onClick={() => void changeSavedStatus(item, "published")}>Publish</Button> : null}
+                {httpMode && !isPublic(item) && !item.hiddenByAdmin ? <Button size="sm" variant="secondary" type="button" disabled={saving} onClick={() => void changeSavedStatus(item, "published")}>Publish</Button> : null}
+                {httpMode ? <Button size="sm" variant="danger" type="button" disabled={saving} onClick={() => void deleteSavedPost(item)} aria-label={`Delete post: ${item.caption}`}>Delete</Button> : null}
               </div>
             </article>
           ))}

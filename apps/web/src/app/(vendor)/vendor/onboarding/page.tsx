@@ -1,8 +1,7 @@
 import { OnboardingView } from "@/features/vendor/onboarding/onboarding-view";
-import { repositories } from "@/lib/repositories";
+import { loadVendorDashboard } from "@/features/vendor/vendor-data";
 
 export default async function VendorOnboardingPage() {
-  const result = await repositories.vendor.getDashboard();
-  if (!result.ok) return <div className="vendor-onboarding"><p>We couldn&apos;t load kitchen setup.</p></div>;
-  return <OnboardingView snapshot={result.data}/>;
+  const data = await loadVendorDashboard();
+  return <OnboardingView snapshot={data}/>;
 }

@@ -1,3 +1,5 @@
+> **Note:** this is the target product spec, not a description of the current code. For what exists today see [implementation-status.md](implementation-status.md).
+
 # **MEALHRS**
 
 ## **Complete Product & Operations Blueprint**

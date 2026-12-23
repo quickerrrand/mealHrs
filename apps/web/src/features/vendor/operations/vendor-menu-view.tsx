@@ -12,12 +12,10 @@ import * as Dialog from "@radix-ui/react-dialog";
 import Image from "next/image";
 import { Clock3, Copy, Edit3, Minus, Plus, Trash2, UtensilsCrossed, X } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
-import { useEffect } from "react";
-import { vendorImmediateDishInputSchema, type VendorImmediateDishInput, type VendorImmediateDishUpdate, type VendorImmediateDishRecord, type VendorImmediateDishesResponse, type VendorImmediateDishResponse } from "@mealhrs/contracts";
 import { Button } from "@/components/ui/button";
 import { Status } from "@/components/ui/status";
 import { DishOptionsEditor, normalizeOptionGroups } from "./dish-options-editor";
-import { useMenuPreview, type MenuPreviewItem } from "@/lib/menu-preview-context";
+import { useMenuPreview } from "@/lib/menu-preview-context";
 import styles from "./vendor-operations.module.css";
 
 type EditableDishItem = Readonly<{
@@ -45,28 +43,6 @@ const previewPhotos = [
 ] as const;
 
 const dishPlaceholderImage = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='720' height='540' viewBox='0 0 720 540'%3E%3Crect width='720' height='540' fill='%23edf3ee'/%3E%3Ccircle cx='360' cy='270' r='118' fill='%23d7e5da'/%3E%3Cpath d='M272 278c22 52 62 78 88 78s66-26 88-78' fill='none' stroke='%2365786b' stroke-width='18' stroke-linecap='round'/%3E%3Cpath d='M312 230h96' stroke='%2365786b' stroke-width='18' stroke-linecap='round'/%3E%3C/svg%3E";
-const httpMode = process.env.NEXT_PUBLIC_USE_HTTP_API === "true";
-
-async function dishRequest(path: string, method: "GET" | "POST" | "PATCH", body?: VendorImmediateDishInput | VendorImmediateDishUpdate): Promise<unknown> {
-  const response = await fetch(`/api/vendor/dishes${path}`, { method, ...(body ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {}), cache: "no-store" });
-  const data: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    const error = data && typeof data === "object" && "error" in data ? data.error : null;
-    const message = typeof error === "string" ? error : error && typeof error === "object" && "message" in error && typeof error.message === "string" ? error.message : "Could not save dish. Try again.";
-    throw new Error(message);
-  }
-  return data;
-}
-
-function unwrapItem(value: unknown): VendorImmediateDishRecord {
-  const candidate = value && typeof value === "object" && "item" in value ? value.item : null;
-  if (!candidate || typeof candidate !== "object" || !("dish" in candidate) || !("offer" in candidate) || !("dailyLimit" in candidate) || !("remainingToday" in candidate) || !("archived" in candidate)) throw new Error("Dish service returned an invalid response.");
-  return candidate as VendorImmediateDishRecord;
-}
-
-function toInput(item: MenuPreviewItem): VendorImmediateDishInput {
-  return { name: item.dish.name, description: item.dish.description, category: item.dish.category, priceNgn: item.offer.price.amount, imageUrls: (item.dish.imageUrls ?? [item.dish.imageUrl]).filter((url): url is string => Boolean(url) && (url.startsWith("/assets/") || url.startsWith("https://"))), allergens: [...item.dish.allergens], optionGroups: item.dish.optionGroups.map((group) => ({ ...group, choices: group.choices.map((choice) => ({ ...choice, priceDelta: { amount: choice.priceDelta.amount, currency: "NGN" as const } })) })), dailyLimit: item.dailyLimit, preparationEstimate: item.offer.availability.status === "available_now" ? item.offer.availability.preparationEstimate : "25–35 min" };
-}
 
 const menuCategories = [
   "Rice meals",
@@ -89,31 +65,14 @@ function readImageFile(file: File) {
 }
 
 export function VendorMenuView({
-  initialAddOpen = false,
   menu,
   operatingSchedule,
-}: Readonly<Pick<VendorDashboardSnapshot, "menu"> & { initialAddOpen?: boolean; operatingSchedule?: VendorOperatingSchedule }>) {
+}: Readonly<Pick<VendorDashboardSnapshot, "menu"> & { operatingSchedule?: VendorOperatingSchedule }>) {
   void menu;
   void operatingSchedule;
   const preview = useMenuPreview();
   const [tab, setTab] = useState<MenuTab>("all");
-  const [liveItems, setLiveItems] = useState<readonly VendorImmediateDishRecord[]>([]);
-  const [loading, setLoading] = useState(httpMode);
-  const [loadError, setLoadError] = useState("");
-  const [pending, setPending] = useState(false);
-  const pendingRef = useRef(false);
-  useEffect(() => {
-    if (!httpMode) return;
-    let active = true;
-    void dishRequest("", "GET").then((result) => {
-      const list = result && typeof result === "object" && "items" in result ? (result as VendorImmediateDishesResponse).items : null;
-      if (!Array.isArray(list)) throw new Error("Dish service returned an invalid menu.");
-      if (active) { setLiveItems(list); setLoadError(""); }
-    }).catch((error: unknown) => { if (active) setLoadError(error instanceof Error ? error.message : "Could not load dishes."); }).finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, []);
-  const sourceItems = httpMode ? [...liveItems, ...preview.items.filter((item) => item.offer.orderingMode === "meal_drop")] : preview.items;
-  const items: readonly EditableDishItem[] = sourceItems.map((item) => ({
+  const items: readonly EditableDishItem[] = preview.items.map((item) => ({
     id: item.offer.id,
     name: item.dish.name,
     description: item.dish.description,
@@ -128,73 +87,20 @@ export function VendorMenuView({
     preview: item.archived,
   }));
 
-  const [addOpen, setAddOpen] = useState(initialAddOpen);
+  const [addOpen, setAddOpen] = useState(false);
   const [addOptionGroups, setAddOptionGroups] = useState<DishOptionGroup[]>([]);
   const [editing, setEditing] = useState<EditableDishItem | null>(null);
-  const [editError, setEditError] = useState("");
   const [addError, setAddError] = useState("");
   const [addPhotoUrls, setAddPhotoUrls] = useState<readonly string[]>([]);
   const [feedback, setFeedback] = useState("");
   const seqRef = useRef(1);
 
   const schedule = preview.schedule;
-  const saveSchedule = async () => {
-    if (!httpMode) {
-      setFeedback("Ordering hours saved locally in this frontend preview.");
-      return;
-    }
-    if (pendingRef.current) return;
-    pendingRef.current = true;
-    setPending(true);
-    setFeedback("");
-    try {
-      const current = await fetch("/api/vendor/fulfillment", { cache: "no-store" });
-      const settings: unknown = await current.json().catch(() => null);
-      if (!current.ok || !settings || typeof settings !== "object" || !("zones" in settings) || !("pickupSettings" in settings) || !("acceptsOrders" in settings)) {
-        throw new Error("Could not load current delivery settings. Try again.");
-      }
-      const saved = await fetch("/api/vendor/fulfillment", {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ zones: settings.zones, pickupSettings: settings.pickupSettings, operatingSchedule: schedule, acceptsOrders: settings.acceptsOrders }),
-      });
-      if (!saved.ok) throw new Error("Could not save ordering hours. Try again.");
-      setFeedback("Ordering hours saved.");
-    } catch (error) {
-      setFeedback(error instanceof Error ? error.message : "Could not save ordering hours. Try again.");
-    } finally {
-      pendingRef.current = false;
-      setPending(false);
-    }
-  };
-
-  const runLive = async (operation: () => Promise<VendorImmediateDishRecord>, success: (item: VendorImmediateDishRecord) => void, message: string, onError?: (message: string) => void) => {
-    if (pendingRef.current) return;
-    pendingRef.current = true; setPending(true); setFeedback("");
-    try { const item = await operation(); success(item); setFeedback(message); }
-    catch (error) { const message = error instanceof Error ? error.message : "Could not save dish. Try again."; setFeedback(message); onError?.(message); }
-    finally { pendingRef.current = false; setPending(false); }
-  };
-
-  const patchLive = (id: string, update: VendorImmediateDishUpdate, message: string) => runLive(
-    async () => {
-      const source = liveItems.find((entry) => entry.offer.id === id);
-      if (!source) throw new Error("Dish is no longer available. Reload the menu.");
-      return unwrapItem(await dishRequest(`/${encodeURIComponent(source.dish.id)}`, "PATCH", update));
-    },
-    (item) => setLiveItems((current) => current.map((entry) => entry.offer.id === id ? item : entry)), message,
-  );
 
   const toggleAvailability = (id: string, name: string) => {
-    const source = sourceItems.find((item) => item.offer.id === id);
+    const source = preview.items.find((item) => item.offer.id === id);
     if (!source) return;
     const isAvailable = !source.archived && source.remainingToday > 0 && source.offer.availability.status !== "unavailable";
-    if (httpMode && source.offer.orderingMode === "immediate") {
-      if (source.archived) { setFeedback(`${name} is archived. Restore the dish before changing availability.`); return; }
-      if (source.remainingToday === 0) { setFeedback(`${name} is out of stock. Increase remaining portions before changing availability.`); return; }
-      void patchLive(id, { isAvailable: !isAvailable }, `${name} ${isAvailable ? "paused" : "marked available"}.`);
-      return;
-    }
     preview.updateItem(id, (item) => ({
       ...item,
       offer: item.offer.orderingMode === "immediate"
@@ -204,7 +110,7 @@ export function VendorMenuView({
     setFeedback(`${name} ${isAvailable ? "paused" : "marked available"} in this frontend preview.`);
   };
 
-  const createDish = async (event: FormEvent<HTMLFormElement>) => {
+  const createDish = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const name = String(form.get("name") ?? "").trim();
@@ -237,14 +143,7 @@ export function VendorMenuView({
 
     const ids = preview.nextIds();
     const optionGroups = normalizeOptionGroups(addOptionGroups);
-    if (httpMode && orderingMode === "immediate") {
-      const imageUrl = String(form.get("imageUrl") ?? "").trim();
-      const parsed = vendorImmediateDishInputSchema.safeParse({ name, description, category, priceNgn: price, imageUrls: imageUrl ? [imageUrl] : [], allergens, optionGroups, dailyLimit, preparationEstimate: preparation });
-      if (!parsed.success) { setAddError(parsed.error.issues[0]?.message ?? "Check dish details."); return; }
-      await runLive(async () => unwrapItem(await dishRequest("", "POST", parsed.data) as VendorImmediateDishResponse), (item) => { setLiveItems((current) => [...current, item]); setAddError(""); setAddOptionGroups([]); setAddOpen(false); }, `${name} was saved to your menu.`, setAddError);
-      return;
-    }
-    const vendorId = sourceItems[0]?.dish.vendorId ?? preview.items[0]?.dish.vendorId;
+    const vendorId = preview.items[0]?.dish.vendorId;
     const photo = addPhotoUrls[0] || dishPlaceholderImage;
     const photos = addPhotoUrls.length ? addPhotoUrls : [photo];
     const fulfillmentDate = String(form.get("fulfillmentDate") ?? "").trim();
@@ -264,7 +163,7 @@ export function VendorMenuView({
     setAddOpen(false);
   };
 
-  const saveEditDish = async (event: FormEvent<HTMLFormElement>) => {
+  const saveEditDish = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!editing) return;
     const form = new FormData(event.currentTarget);
@@ -288,21 +187,6 @@ export function VendorMenuView({
       .filter(Boolean);
     const optionGroups = normalizeOptionGroups(editing.optionGroups);
 
-    if (httpMode && editing.orderingMode === "immediate") {
-      const source = liveItems.find((entry) => entry.offer.id === editing.id);
-      if (!source) { setEditError("Dish is no longer available. Reload the menu."); return; }
-      const imageUrls = imageUrl === editing.imageUrl || (!imageUrl && editing.imageUrl?.startsWith("/assets/"))
-        ? [...(source.dish.imageUrls ?? [source.dish.imageUrl])]
-        : imageUrl ? [imageUrl] : [];
-      const parsed = vendorImmediateDishInputSchema.safeParse({ name, description, category, priceNgn: price, imageUrls, allergens, optionGroups, dailyLimit, preparationEstimate: preparation });
-      if (!parsed.success) { setEditError(parsed.error.issues[0]?.message ?? "Check dish details."); return; }
-      setEditError("");
-      await runLive(async () => {
-        return unwrapItem(await dishRequest(`/${encodeURIComponent(source.dish.id)}`, "PATCH", parsed.data));
-      }, (item) => { setLiveItems((current) => current.map((entry) => entry.offer.id === editing.id ? item : entry)); setEditing(null); }, `${name} was saved.`, setEditError);
-      return;
-    }
-
     preview.updateItem(editing.id, (item) => ({ ...item, dish: { ...item.dish, name, description, category, imageUrl: imageUrl || item.dish.imageUrl, allergens, optionGroups }, offer: item.offer.orderingMode === "immediate" ? { ...item.offer, price: ngn(price), availability: item.offer.availability.status === "available_now" ? { ...item.offer.availability, preparationEstimate: preparation } : item.offer.availability } : { ...item.offer, price: ngn(price), availability: item.offer.availability.status === "preorder" ? { ...item.offer.availability, fulfillmentWindow: preparation } : item.offer.availability }, dailyLimit, remainingToday: Math.min(item.remainingToday, dailyLimit) }));
     setFeedback(`${name} updated in this frontend preview only.`);
     setEditing(null);
@@ -318,12 +202,11 @@ export function VendorMenuView({
           <p className={styles.eyebrow}>Menu &amp; availability</p>
           <h1>Menu and dishes</h1>
           <p>
-            {httpMode ? "Manage immediate dishes, pre-order batches, and ordering hours." : "Manage reusable dishes, proteins, extras, stock limits, and ordering hours. Changes update this preview locally."}
+            Manage reusable dishes, proteins, extras, stock limits, and ordering hours. Changes update this preview locally.
           </p>
         </div>
         <Button
           size="sm"
-          disabled={loading || pending}
           onClick={() => {
             setAddError("");
             setAddOptionGroups([]);
@@ -341,8 +224,6 @@ export function VendorMenuView({
           {feedback}
         </p>
       ) : null}
-      {loading ? <p role="status">Loading immediate dishes…</p> : null}
-      {loadError ? <p role="alert">{loadError}</p> : null}
 
       <div className={styles.tabs} role="tablist" aria-label="Menu sections">
         {(
@@ -466,29 +347,26 @@ export function VendorMenuView({
           <Button
             size="sm"
             type="button"
-            disabled={pending}
-            onClick={() => void saveSchedule()}
+            onClick={() => setFeedback("Ordering hours saved locally in this frontend preview.")}
           >
-            {httpMode ? "Save ordering hours" : "Save hours preview"}
+            Save hours preview
           </Button>
         </section>
       ) : (
         <div className="stack-lg">
           {tab === "all" || tab === "immediate" ? (
             <section className={styles.menuList} aria-label="Immediate menu dishes">
-              {!loading && !loadError && immediateItems.length === 0 ? <p>No immediate dishes yet.</p> : null}
               {immediateItems.map((item) => (
                 <MenuRow
                   key={item.id}
                   item={item}
-                  isAvailable={sourceItems.find((entry) => entry.offer.id === item.id)?.offer.availability.status !== "unavailable" && !sourceItems.find((entry) => entry.offer.id === item.id)?.archived && (sourceItems.find((entry) => entry.offer.id === item.id)?.remainingToday ?? 0) > 0}
+                  isAvailable={preview.items.find((entry) => entry.offer.id === item.id)?.offer.availability.status !== "unavailable" && !preview.items.find((entry) => entry.offer.id === item.id)?.archived && (preview.items.find((entry) => entry.offer.id === item.id)?.remainingToday ?? 0) > 0}
                   onToggle={() => toggleAvailability(item.id, item.name)}
-                  onEdit={() => { setEditError(""); setEditing(item); }}
-                  onArchive={() => { if (httpMode) void patchLive(item.id, { archived: true }, `${item.name} archived.`); else { preview.archiveItem(item.id); setFeedback(`${item.name} archived in this frontend preview.`); } }}
-                  onDuplicate={() => { if (httpMode) { const source = sourceItems.find((entry) => entry.offer.id === item.id); if (source) void runLive(async () => unwrapItem(await dishRequest("", "POST", { ...toInput(source), name: `${source.dish.name} copy` })), (copy) => setLiveItems((current) => [...current, copy]), `${item.name} duplicated.`); } else { preview.duplicateItem(item.id); setFeedback(`${item.name} duplicated as a paused preview dish.`); } }}
-                  remainingToday={sourceItems.find((entry) => entry.offer.id === item.id)?.remainingToday ?? 0}
-                  onAdjustRemaining={(delta) => { const source = sourceItems.find((entry) => entry.offer.id === item.id); if (!source) return; const remainingToday = Math.max(0, Math.min(source.dailyLimit, source.remainingToday + delta)); if (httpMode) void patchLive(item.id, { remainingToday }, `${item.name} stock updated.`); else preview.updateItem(item.id, (entry) => ({ ...entry, remainingToday })); }}
-                  pending={pending}
+                  onEdit={() => setEditing(item)}
+                  onArchive={() => { preview.archiveItem(item.id); setFeedback(`${item.name} archived in this frontend preview.`); }}
+                  onDuplicate={() => { preview.duplicateItem(item.id); setFeedback(`${item.name} duplicated as a paused preview dish.`); }}
+                  remainingToday={preview.items.find((entry) => entry.offer.id === item.id)?.remainingToday ?? 0}
+                  onAdjustRemaining={(delta) => preview.updateItem(item.id, (entry) => ({ ...entry, remainingToday: Math.max(0, Math.min(entry.dailyLimit, entry.remainingToday + delta)) }))}
                 />
               ))}
             </section>
@@ -505,12 +383,12 @@ export function VendorMenuView({
                   <MenuRow
                     key={item.id}
                     item={item}
-                  isAvailable={sourceItems.find((entry) => entry.offer.id === item.id)?.offer.availability.status !== "unavailable" && !sourceItems.find((entry) => entry.offer.id === item.id)?.archived && (sourceItems.find((entry) => entry.offer.id === item.id)?.remainingToday ?? 0) > 0}
+                  isAvailable={preview.items.find((entry) => entry.offer.id === item.id)?.offer.availability.status !== "unavailable" && !preview.items.find((entry) => entry.offer.id === item.id)?.archived && (preview.items.find((entry) => entry.offer.id === item.id)?.remainingToday ?? 0) > 0}
                     onToggle={() => toggleAvailability(item.id, item.name)}
-                  onEdit={() => { setEditError(""); setEditing(item); }}
+                  onEdit={() => setEditing(item)}
                   onArchive={() => { preview.archiveItem(item.id); setFeedback(`${item.name} archived in this frontend preview.`); }}
                   onDuplicate={() => { preview.duplicateItem(item.id); setFeedback(`${item.name} duplicated as a paused preview dish.`); }}
-                  remainingToday={sourceItems.find((entry) => entry.offer.id === item.id)?.remainingToday ?? 0}
+                  remainingToday={preview.items.find((entry) => entry.offer.id === item.id)?.remainingToday ?? 0}
                   onAdjustRemaining={(delta) => preview.updateItem(item.id, (entry) => ({ ...entry, remainingToday: Math.max(0, Math.min(entry.dailyLimit, entry.remainingToday + delta)) }))}
                   />
                 ))}
@@ -529,8 +407,6 @@ export function VendorMenuView({
         onPhotoUrlsChange={setAddPhotoUrls}
         onOpenChange={setAddOpen}
         onSubmit={createDish}
-        httpMode={httpMode}
-        pending={pending}
       />
 
       <Dialog.Root open={Boolean(editing)} onOpenChange={(open) => !open && setEditing(null)}>
@@ -543,7 +419,7 @@ export function VendorMenuView({
                   <p className={styles.eyebrow}>Edit dish &amp; modifiers</p>
                   <Dialog.Title>{editing.name}</Dialog.Title>
                   <Dialog.Description>
-                    {httpMode && editing.orderingMode === "immediate" ? "Edit this immediate dish on your menu." : "Add or edit proteins, portions, extras, and stock status in this frontend preview."}
+                    Add or edit proteins, portions, extras, and stock status in this frontend preview.
                   </Dialog.Description>
                 </div>
                 <Dialog.Close asChild>
@@ -553,7 +429,6 @@ export function VendorMenuView({
                 </Dialog.Close>
               </header>
               <form onSubmit={saveEditDish}>
-                {editError ? <p className={styles.errorBanner} role="alert">{editError}</p> : null}
                 <label>
                   Dish name
                   <input name="name" defaultValue={editing.name} required />
@@ -584,14 +459,14 @@ export function VendorMenuView({
                 </div>
                 <div className={styles.menuFormGrid}>
                   <label>
-                    {httpMode && editing.orderingMode === "immediate" ? "Photo URL (HTTPS)" : "Preview photo"}
-                    {httpMode && editing.orderingMode === "immediate" ? <input name="imageUrl" type="url" pattern="https://.*" defaultValue={editing.imageUrl?.startsWith("https://") ? editing.imageUrl : ""} placeholder="https://example.com/dish.jpg" /> : <select name="imageUrl" defaultValue={editing.imageUrl ?? ""}>
+                    Preview photo
+                    <select name="imageUrl" defaultValue={editing.imageUrl ?? ""}>
                       {previewPhotos.map((photo) => (
                         <option key={photo.label} value={photo.value}>
                           {photo.label}
                         </option>
                       ))}
-                    </select>}
+                    </select>
                   </label>
                   <label>
                     Allergens (comma-separated)
@@ -609,8 +484,8 @@ export function VendorMenuView({
                 />
 
                 <footer>
-                  <Button type="submit" block disabled={pending}>
-                    {httpMode && editing.orderingMode === "immediate" ? "Save dish" : "Save dish preview"}
+                  <Button type="submit" block>
+                    Save dish preview
                   </Button>
                 </footer>
               </form>
@@ -631,7 +506,6 @@ function MenuRow({
   onDuplicate,
   onAdjustRemaining,
   remainingToday,
-  pending,
 }: Readonly<{
   item: EditableDishItem;
   isAvailable: boolean;
@@ -641,9 +515,7 @@ function MenuRow({
   onDuplicate: () => void;
   onAdjustRemaining: (delta: number) => void;
   remainingToday: number;
-  pending?: boolean;
 }>) {
-  const availabilityLocked = httpMode && item.orderingMode === "immediate" && (item.preview || remainingToday === 0);
   const proteinCount = item.optionGroups.find((g) => g.id === "protein")?.choices.length ?? 0;
   const extrasCount = item.optionGroups.find((g) => g.id === "extras")?.choices.length ?? 0;
   const totalModifiers = item.optionGroups.reduce((sum, group) => sum + group.choices.length, 0);
@@ -663,7 +535,7 @@ function MenuRow({
   return (
     <article className={`card ${styles.menuRow}`}>
       {item.imageUrl ? (
-        <Image src={item.imageUrl} alt={item.name} width={128} height={112} unoptimized={item.imageUrl.startsWith("https://")} />
+        <Image src={item.imageUrl} alt={item.name} width={128} height={112} />
       ) : (
         <div className={styles.menuImagePlaceholder} aria-hidden="true">
           <UtensilsCrossed />
@@ -672,11 +544,11 @@ function MenuRow({
       <div className={styles.menuInfo}>
         <div className="cluster">
           <Status tone={isAvailable ? "success" : "neutral"}>
-            {availabilityLocked ? item.preview ? "Archived" : "Out of stock" : isAvailable ? (item.orderingMode === "meal_drop" ? "Pre-order active" : "Available now") : "Paused"}
+            {isAvailable ? (item.orderingMode === "meal_drop" ? "Pre-order active" : "Available now") : "Paused"}
           </Status>
           <span className={styles.reference}>{item.category}</span>
           {modifierSummary ? <span className={styles.previewPill}>{modifierSummary}</span> : null}
-          {item.preview ? <span className={styles.previewPill}>{httpMode && item.orderingMode === "immediate" ? "Archived" : "Preview dish"}</span> : null}
+          {item.preview ? <span className={styles.previewPill}>Preview dish</span> : null}
         </div>
         <h2>{item.name}</h2>
         <p>
@@ -684,11 +556,11 @@ function MenuRow({
         </p>
       </div>
       <div className={styles.menuControls}>
-        <Button size="sm" variant="secondary" type="button" onClick={onEdit} disabled={pending}>
+        <Button size="sm" variant="secondary" type="button" onClick={onEdit}>
           <Edit3 aria-hidden="true" size={14} />
           Edit
         </Button>
-        <Button size="sm" variant="ghost" type="button" onClick={onDuplicate} disabled={pending}>
+        <Button size="sm" variant="ghost" type="button" onClick={onDuplicate}>
           <Copy aria-hidden="true" size={14} /> Duplicate
         </Button>
         <label className={styles.switch}>
@@ -697,16 +569,15 @@ function MenuRow({
             type="checkbox"
             checked={isAvailable}
             onChange={onToggle}
-            disabled={pending || availabilityLocked}
           />
-          <span>{availabilityLocked ? item.preview ? "Archived" : "Out of stock" : isAvailable ? "Available" : "Paused"}</span>
+          <span>{isAvailable ? "Available" : "Paused"}</span>
         </label>
         <div className="cluster" aria-label={`${item.name} remaining portions`}>
-          <Button size="sm" variant="secondary" type="button" aria-label={`Reduce ${item.name} remaining portions`} onClick={() => onAdjustRemaining(-1)} disabled={pending || remainingToday === 0}><Minus aria-hidden="true" size={13} /></Button>
+          <Button size="sm" variant="secondary" type="button" aria-label={`Reduce ${item.name} remaining portions`} onClick={() => onAdjustRemaining(-1)} disabled={remainingToday === 0}><Minus aria-hidden="true" size={13} /></Button>
           <span className={styles.reference}>{remainingToday} left</span>
-          <Button size="sm" variant="secondary" type="button" aria-label={`Increase ${item.name} remaining portions`} onClick={() => onAdjustRemaining(1)} disabled={pending || remainingToday >= item.dailyLimit}><Plus aria-hidden="true" size={13} /></Button>
+          <Button size="sm" variant="secondary" type="button" aria-label={`Increase ${item.name} remaining portions`} onClick={() => onAdjustRemaining(1)} disabled={remainingToday >= item.dailyLimit}><Plus aria-hidden="true" size={13} /></Button>
         </div>
-        <Button size="sm" variant="ghost" type="button" onClick={onArchive} disabled={pending}>
+        <Button size="sm" variant="ghost" type="button" onClick={onArchive}>
           <Trash2 aria-hidden="true" size={14} /> Archive
         </Button>
       </div>
@@ -723,8 +594,6 @@ function AddDishDialog({
   onPhotoUrlsChange,
   onOpenChange,
   onSubmit,
-  httpMode,
-  pending,
 }: Readonly<{
   open: boolean;
   error: string;
@@ -734,8 +603,6 @@ function AddDishDialog({
   onPhotoUrlsChange: (next: readonly string[]) => void;
   onOpenChange: (open: boolean) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-  httpMode: boolean;
-  pending: boolean;
 }>) {
   const [customCategory, setCustomCategory] = useState(false);
   const [orderingMode, setOrderingMode] = useState<"immediate" | "meal_drop">("immediate");
@@ -774,10 +641,10 @@ function AddDishDialog({
         <Dialog.Content className={styles.menuDialog} aria-modal="true">
           <header>
             <div>
-              <p className={styles.eyebrow}>{httpMode && orderingMode === "immediate" ? "Immediate menu" : "Menu preview"}</p>
+              <p className={styles.eyebrow}>Menu preview</p>
               <Dialog.Title>Add a dish</Dialog.Title>
               <Dialog.Description>
-                {httpMode && orderingMode === "immediate" ? "Configure base price, proteins, portions, and optional extras for your menu." : "Configure base price, proteins, portions, and optional extras. Saved in this preview only."}
+                Configure base price, proteins, portions, and optional extras. Saved in this preview only.
               </Dialog.Description>
             </div>
             <Dialog.Close asChild>
@@ -836,7 +703,7 @@ function AddDishDialog({
                 <small id="ordering-model-help">
                   {orderingMode === "immediate"
                     ? "Customers order while your kitchen is open. You prepare each order as it comes in."
-                    : "Customers reserve before a cutoff. This pre-order batch is a local preview only."}
+                    : "Customers reserve before a cutoff. You prepare and fulfill on a scheduled date."}
                 </small>
               </label>
             </div>
@@ -870,7 +737,7 @@ function AddDishDialog({
                 <input name="dailyLimit" type="number" min="1" defaultValue="25" />
               </label>
             </div>
-            {httpMode && orderingMode === "immediate" ? <label>Photo URL (HTTPS)<input name="imageUrl" type="url" pattern="https://.*" placeholder="https://example.com/dish.jpg" /></label> : <fieldset className={styles.dishPhotoUpload}>
+            <fieldset className={styles.dishPhotoUpload}>
               <legend>Dish photos</legend>
               <p>Add up to four photos. The first is the cover; the rest can be used in a photo carousel post.</p>
               <label className={styles.photoPicker}>
@@ -879,7 +746,7 @@ function AddDishDialog({
               </label>
               {photoError ? <p className={styles.photoError} role="alert">{photoError}</p> : null}
               {photoUrls.length ? <div className={styles.dishPhotoList} aria-label="Selected dish photos">{photoUrls.map((url, index) => <div className={styles.dishPhotoPreview} key={url}><Image src={url} alt={`Selected dish photo ${index + 1}`} width={88} height={66} unoptimized/><button type="button" aria-label={`Remove dish photo ${index + 1}`} onClick={() => onPhotoUrlsChange(photoUrls.filter((_, position) => position !== index))}><X aria-hidden="true" size={14}/></button>{index === 0 ? <span>Cover</span> : null}</div>)}</div> : <p className={styles.photoHelp}>If you continue without a photo, the dish will show a neutral placeholder. Files stay only in this browser preview.</p>}
-            </fieldset>}
+            </fieldset>
             <label>
               Allergens (comma-separated)
               <input name="allergens" placeholder="e.g. Fish, Melon seed" />
@@ -888,8 +755,8 @@ function AddDishDialog({
             <DishOptionsEditor groups={optionGroups} onChange={onOptionGroupsChange} />
 
             <footer>
-              <Button type="submit" block disabled={pending}>
-                {httpMode && orderingMode === "immediate" ? "Add to menu" : "Add to preview menu"}
+              <Button type="submit" block>
+                Add to preview menu
               </Button>
             </footer>
           </form>

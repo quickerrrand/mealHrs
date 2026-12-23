@@ -1,6 +1,6 @@
 "use client";
 
-import { Bell, ChevronDown, ExternalLink } from "lucide-react";
+import { ChevronDown, ExternalLink } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
@@ -8,29 +8,18 @@ import { Logo } from "@/components/ui/logo";
 import { AdminNavigation } from "./admin-navigation";
 import { useAdminActivity } from "@/lib/admin-activity-context";
 
-export function AdminShell({ children }: Readonly<{ children: ReactNode }>) {
+export function AdminShell({ adminName = "Admin", children }: Readonly<{ adminName?: string; children: ReactNode }>) {
   const pathname = usePathname();
-  const { activeRole, emergencyKillSwitchEnabled, maintenanceBannerEnabled } = useAdminActivity();
+  const { emergencyKillSwitchEnabled, maintenanceBannerEnabled } = useAdminActivity();
 
   if (pathname === "/admin/access") return <main id="main-content" className="admin-access-main">{children}</main>;
 
-  const initials =
-    activeRole === "super_admin"
-      ? "SA"
-      : activeRole === "operations"
-        ? "OP"
-        : activeRole === "support"
-          ? "CS"
-          : "FA";
-
-  const roleLabel =
-    activeRole === "super_admin"
-      ? "Super Admin"
-      : activeRole === "operations"
-        ? "Operations"
-        : activeRole === "support"
-          ? "Support"
-          : "Finance";
+  const initials = adminName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase())
+    .join("") || "A";
 
   return (
     <div className="admin-shell">
@@ -47,8 +36,8 @@ export function AdminShell({ children }: Readonly<{ children: ReactNode }>) {
           <Link href="/admin/access">
             <span className="admin-avatar" aria-hidden="true">{initials}</span>
             <span>
-              {roleLabel}
-              <small>Switch persona</small>
+              {adminName}
+              <small>Signed-in admin</small>
             </span>
             <ChevronDown aria-hidden="true" />
           </Link>
@@ -61,12 +50,12 @@ export function AdminShell({ children }: Readonly<{ children: ReactNode }>) {
             {emergencyKillSwitchEnabled ? (
               <span className="admin-header-status" style={{ color: "#b91c1c", fontWeight: 600 }}>
                 <i style={{ background: "#b91c1c" }} aria-hidden="true" />
-                Emergency Pause Engaged
+                Checkout paused
               </span>
             ) : maintenanceBannerEnabled ? (
               <span className="admin-header-status" style={{ color: "var(--color-green-700)", fontWeight: 600 }}>
                 <i style={{ background: "var(--color-green-700)" }} aria-hidden="true" />
-                Maintenance Notice Live
+                Maintenance banner (preview, this tab only)
               </span>
             ) : (
               <span className="admin-header-status">
@@ -76,11 +65,8 @@ export function AdminShell({ children }: Readonly<{ children: ReactNode }>) {
             )}
           </div>
           <div className="admin-header-actions">
-            <Link className="icon-button" href="/notifications" aria-label="Notifications">
-              <Bell aria-hidden="true" />
-            </Link>
-            <Link className="button button--secondary button--sm" href="/vendor">
-              Vendor view
+            <Link className="button button--secondary button--sm" href="/admin/audit">
+              Audit log
             </Link>
           </div>
         </header>

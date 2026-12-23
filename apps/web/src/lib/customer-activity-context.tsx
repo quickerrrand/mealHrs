@@ -3,10 +3,8 @@
 import type { CustomerAddress } from "@mealhrs/domain";
 import { asAddressId, asAreaId } from "@mealhrs/domain";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { getSocialStateAction, setPostSavedAction, setVendorFollowedAction } from "@/features/saved/actions";
 import type { VendorOrderStage } from "@/features/vendor/operations/vendor-order-helpers";
-import { useOptionalCustomerContext } from "./customer-context";
-
-const httpMode = process.env.NEXT_PUBLIC_USE_HTTP_API === "true";
 
 export type CustomerReviewRecord = Readonly<{
   id: string;
@@ -30,7 +28,6 @@ export type CustomerActivityContextValue = Readonly<{
   // Saved items
   savedMealIds: readonly string[];
   savedPostIds: readonly string[];
-  savedPostsLoaded: boolean;
   savedVendorIds: readonly string[];
   toggleSaveMeal: (id: string) => void;
   toggleSavePost: (id: string) => void;
@@ -41,9 +38,16 @@ export type CustomerActivityContextValue = Readonly<{
 
   // Followed vendors
   followedVendorIds: readonly string[];
-  followRevision: number;
   toggleFollowVendor: (vendorId: string) => void;
   isVendorFollowed: (vendorId: string) => boolean;
+
+  /** HTTP mode: post saves and follows come from and go to the API; mock mode keeps them on this device. */
+  live: boolean;
+  /** False until the API state has loaded (always true in mock mode). */
+  socialReady: boolean;
+  /** Last failed save/follow, shown with a Notice; never applied as if it worked. */
+  socialError: string;
+  clearSocialError: () => void;
 
   // Addresses
   addresses: readonly CustomerAddress[];
@@ -124,7 +128,6 @@ const defaultRider: RiderDetails = {
 const emptyContext: CustomerActivityContextValue = {
   savedMealIds: [],
   savedPostIds: [],
-  savedPostsLoaded: true,
   savedVendorIds: [],
   toggleSaveMeal: () => undefined,
   toggleSavePost: () => undefined,
@@ -134,9 +137,13 @@ const emptyContext: CustomerActivityContextValue = {
   isVendorSaved: () => false,
 
   followedVendorIds: [],
-  followRevision: 0,
   toggleFollowVendor: () => undefined,
   isVendorFollowed: () => false,
+
+  live: false,
+  socialReady: true,
+  socialError: "",
+  clearSocialError: () => undefined,
 
   addresses: defaultAddresses,
   saveAddress: () => undefined,
@@ -168,38 +175,58 @@ export function CustomerActivityProvider({
   initialFollowedVendorIds = ["vendor-amaka"],
   initialSavedMealIds = ["dish-jollof-plate", "offer-jollof-reg"],
   initialSavedPostIds = ["post-jollof-prep"],
+  live = false,
 }: Readonly<{
   children: ReactNode;
   initialAddresses?: readonly CustomerAddress[];
   initialFollowedVendorIds?: readonly string[];
   initialSavedMealIds?: readonly string[];
   initialSavedPostIds?: readonly string[];
+  live?: boolean;
 }>) {
-  const sessionUser = useOptionalCustomerContext()?.sessionUser;
   const [savedMealIds, setSavedMealIds] = useState<readonly string[]>(initialSavedMealIds);
-  const [savedPostIds, setSavedPostIds] = useState<readonly string[]>(httpMode ? [] : initialSavedPostIds);
-  const [savedPostsLoaded, setSavedPostsLoaded] = useState(!httpMode);
-  useEffect(() => {
-    if (!httpMode || !sessionUser) return;
-    let active = true;
-    void fetch("/api/discovery/saved-posts", { cache: "no-store" }).then(async (response) => {
-      if (!response.ok) throw new Error("Could not load saved posts");
-      return response.json() as Promise<Array<{ post: { id: string } }>>;
-    }).then((posts) => { if (active) { setSavedPostIds(posts.map((item) => item.post.id)); setSavedPostsLoaded(true); } }).catch(() => undefined);
-    return () => { active = false; };
-  }, [sessionUser]);
+  const [savedPostIds, setSavedPostIds] = useState<readonly string[]>(live ? [] : initialSavedPostIds);
   const [savedVendorIds, setSavedVendorIds] = useState<readonly string[]>(initialFollowedVendorIds);
-  const [followedVendorIds, setFollowedVendorIds] = useState<readonly string[]>(httpMode ? [] : initialFollowedVendorIds);
-  const [followRevision, setFollowRevision] = useState(0);
+  const [followedVendorIds, setFollowedVendorIds] = useState<readonly string[]>(live ? [] : initialFollowedVendorIds);
+  const [socialReady, setSocialReady] = useState(!live);
+  const [socialError, setSocialError] = useState("");
+  const clearSocialError = useCallback(() => setSocialError(""), []);
+
   useEffect(() => {
-    if (!httpMode || !sessionUser) return;
-    let active = true;
-    void fetch("/api/discovery/follows", { cache: "no-store" }).then(async (response) => {
-      if (!response.ok) throw new Error("Could not load follows");
-      return response.json() as Promise<Array<{ id: string }>>;
-    }).then((vendors) => { if (active) setFollowedVendorIds(vendors.map((vendor) => vendor.id)); }).catch(() => undefined);
-    return () => { active = false; };
-  }, [sessionUser]);
+    if (!live) return;
+    let cancelled = false;
+    getSocialStateAction()
+      .then((result) => {
+        if (cancelled) return;
+        if (!result.ok) return setSocialError(result.message);
+        setSavedPostIds(result.data.savedPostIds);
+        setFollowedVendorIds(result.data.followedVendorIds);
+        setSocialReady(true);
+      })
+      .catch(() => !cancelled && setSocialError("We couldn't load your saved posts and follows."));
+    return () => {
+      cancelled = true;
+    };
+  }, [live]);
+
+  /** Applies the change only after the API confirms it. */
+  const persistToggle = useCallback(
+    (
+      id: string,
+      next: boolean,
+      save: (id: string, next: boolean) => Promise<Readonly<{ ok: true } | { ok: false; message: string }>>,
+      apply: (update: (curr: readonly string[]) => readonly string[]) => void,
+    ) => {
+      setSocialError("");
+      save(id, next)
+        .then((result) => {
+          if (!result.ok) return setSocialError(result.message);
+          apply((curr) => (next ? (curr.includes(id) ? curr : [...curr, id]) : curr.filter((item) => item !== id)));
+        })
+        .catch(() => setSocialError("We couldn't reach MealHrs. Check your connection and try again."));
+    },
+    [],
+  );
   const [addresses, setAddresses] = useState<readonly CustomerAddress[]>(initialAddresses);
   const [orderStages, setOrderStages] = useState<Record<string, VendorOrderStage>>({
     "order-mh-20481": "preparing",
@@ -225,13 +252,9 @@ export function CustomerActivityProvider({
   }, []);
 
   const toggleSavePost = useCallback((id: string) => {
-    if (httpMode && !sessionUser) return;
-    const previouslySaved = savedPostIds.includes(id);
+    if (live) return persistToggle(id, !savedPostIds.includes(id), setPostSavedAction, setSavedPostIds);
     setSavedPostIds((curr) => (curr.includes(id) ? curr.filter((item) => item !== id) : [...curr, id]));
-    if (httpMode) void fetch(`/api/discovery/saved-posts/${encodeURIComponent(id)}`, { method: previouslySaved ? "DELETE" : "PUT" })
-      .then((response) => { if (!response.ok) throw new Error("Save failed"); })
-      .catch(() => setSavedPostIds((current) => previouslySaved ? [...new Set([...current, id])] : current.filter((postId) => postId !== id)));
-  }, [savedPostIds, sessionUser]);
+  }, [live, persistToggle, savedPostIds]);
 
   const toggleSaveVendor = useCallback((id: string) => {
     setSavedVendorIds((curr) => (curr.includes(id) ? curr.filter((item) => item !== id) : [...curr, id]));
@@ -242,15 +265,11 @@ export function CustomerActivityProvider({
   const isVendorSaved = useCallback((id: string) => savedVendorIds.includes(id), [savedVendorIds]);
 
   const toggleFollowVendor = useCallback((vendorId: string) => {
-    if (httpMode && !sessionUser) return;
-    const previouslyFollowed = followedVendorIds.includes(vendorId);
+    if (live) return persistToggle(vendorId, !followedVendorIds.includes(vendorId), setVendorFollowedAction, setFollowedVendorIds);
     setFollowedVendorIds((curr) =>
       curr.includes(vendorId) ? curr.filter((id) => id !== vendorId) : [...curr, vendorId],
     );
-    if (httpMode) void fetch(`/api/discovery/follows/${encodeURIComponent(vendorId)}`, { method: previouslyFollowed ? "DELETE" : "PUT" })
-      .then((response) => { if (!response.ok) throw new Error("Follow failed"); setFollowRevision((current) => current + 1); })
-      .catch(() => setFollowedVendorIds((current) => previouslyFollowed ? [...new Set([...current, vendorId])] : current.filter((id) => id !== vendorId)));
-  }, [followedVendorIds, sessionUser]);
+  }, [followedVendorIds, live, persistToggle]);
 
   const isVendorFollowed = useCallback(
     (vendorId: string) => followedVendorIds.includes(vendorId),
@@ -322,7 +341,6 @@ export function CustomerActivityProvider({
     () => ({
       savedMealIds,
       savedPostIds,
-      savedPostsLoaded,
       savedVendorIds,
       toggleSaveMeal,
       toggleSavePost,
@@ -332,9 +350,13 @@ export function CustomerActivityProvider({
       isVendorSaved,
 
       followedVendorIds,
-      followRevision,
       toggleFollowVendor,
       isVendorFollowed,
+
+      live,
+      socialReady,
+      socialError,
+      clearSocialError,
 
       addresses,
       saveAddress,
@@ -360,7 +382,6 @@ export function CustomerActivityProvider({
     [
       savedMealIds,
       savedPostIds,
-      savedPostsLoaded,
       savedVendorIds,
       toggleSaveMeal,
       toggleSavePost,
@@ -370,9 +391,13 @@ export function CustomerActivityProvider({
       isVendorSaved,
 
       followedVendorIds,
-      followRevision,
       toggleFollowVendor,
       isVendorFollowed,
+
+      live,
+      socialReady,
+      socialError,
+      clearSocialError,
 
       addresses,
       saveAddress,

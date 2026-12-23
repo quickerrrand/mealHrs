@@ -1,18 +1,21 @@
 import { VendorContentView } from "@/features/vendor/operations/vendor-content-view";
-import { repositories } from "@/lib/repositories";
-import { notFound } from "next/navigation";
+import { loadVendorDashboard } from "@/features/vendor/vendor-data";
+import { repositories, usesHttpApi } from "@/lib/repositories";
 
 export default async function VendorContentPage() {
-  const result = await repositories.vendor.getDashboard();
-  if (!result.ok) notFound();
+  const data = await loadVendorDashboard();
+  // HTTP mode edits stored posts; mock mode keeps the labelled local preview (nothing is saved).
+  const saved = usesHttpApi ? await repositories.posts.listVendorPosts() : null;
+  if (saved && !saved.ok) throw new Error(saved.error.message);
   return (
     <VendorContentView
-      contentDrafts={result.data.contentDrafts}
-      menu={result.data.menu}
-      mealDrops={result.data.mealDrops}
-      posts={result.data.posts}
-      postInsights={result.data.postInsights}
-      httpMode={process.env.USE_HTTP_API === "true" || process.env.NEXT_PUBLIC_USE_HTTP_API === "true"}
+      contentDrafts={data.contentDrafts}
+      menu={data.menu}
+      mealDrops={data.mealDrops}
+      posts={data.posts}
+      postInsights={data.postInsights}
+      httpMode={usesHttpApi}
+      initialSavedPosts={saved?.data ?? []}
       now={new Date().toISOString()}
     />
   );

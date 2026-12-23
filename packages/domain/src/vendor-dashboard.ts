@@ -117,9 +117,9 @@ export type VendorTransactionRecord = Readonly<{
   reference: string;
   dateLabel: string;
   gross: Money;
-  commission: Money;
-  processingFee: Money;
-  net: Money;
+  commission: Money | null;
+  processingFee: Money | null;
+  net: Money | null;
   status: "settled" | "pending_payout";
 }>;
 
@@ -159,12 +159,12 @@ export type VendorEarningsPreview = Readonly<{
   periodLabel: string;
   grossSales: Money;
   platformFees: Money;
-  processingFees: Money;
+  processingFees: Money | null;
   adjustments: Money;
   refunds: Money;
-  collectedAmount: Money;
-  pendingPayoutAmount: Money;
-  previewBalance: Money;
+  collectedAmount: Money | null;
+  pendingPayoutAmount: Money | null;
+  previewBalance: Money | null;
   note: string;
 }>;
 
@@ -173,12 +173,12 @@ export type VendorAnalyticsPreview = Readonly<{
   orderCount: number;
   immediateOrdersCount: number;
   mealDropOrdersCount: number;
-  repeatCustomerRate: number;
-  averageOrderValue: Money;
-  acceptanceRate: number;
-  completionRate: number;
-  topMeal: string;
-  busyWindow: string;
+  repeatCustomerRate: number | null;
+  averageOrderValue: Money | null;
+  acceptanceRate: number | null;
+  completionRate: number | null;
+  topMeal: string | null;
+  busyWindow: string | null;
   weeklyActivity: readonly Readonly<{ label: string; value: number }>[];
   topAreas: readonly Readonly<{ name: string; orders: number }>[];
 }>;

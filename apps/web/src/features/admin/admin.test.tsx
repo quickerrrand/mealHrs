@@ -1,15 +1,10 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { AdminDashboardSnapshot } from "@mealhrs/domain";
+import { describe, expect, it, vi } from "vitest";
 import { adminDashboard } from "@mealhrs/mocks";
 import { AdminActivityProvider } from "@/lib/admin-activity-context";
 import { AdminOverviewView } from "./overview/admin-overview-view";
-import {
-  CustomerReviewView,
-  DisputesView,
-  ModerationView,
-  OrderReviewView,
-  VendorReviewView,
-} from "./operations/admin-operations";
+import { CustomerReviewView, ModerationView, OrderReviewView } from "./operations/admin-operations";
 import {
   AdminAnalyticsView,
   AdminAuditView,
@@ -20,160 +15,120 @@ import {
 } from "./governance/admin-governance";
 import { AdminAccessView } from "./access/admin-access-view";
 
-function renderWithAdmin(ui: React.ReactElement) {
-  return render(<AdminActivityProvider>{ui}</AdminActivityProvider>);
+const openStatus = { checkoutFrozen: false, reason: null, updatedAt: "2026-12-22T09:00:00.000Z" };
+
+function renderWithAdmin(ui: React.ReactElement, snapshot: AdminDashboardSnapshot = adminDashboard) {
+  return render(
+    <AdminActivityProvider adminName="Ada Admin" snapshot={snapshot} platformStatus={openStatus}>
+      {ui}
+    </AdminActivityProvider>,
+  );
 }
 
-describe("Super Admin Suite", () => {
-  it("Overview: renders commercial pulse, omni-search, and priority queues", () => {
+const refundOk = () =>
+  vi.fn().mockResolvedValue({ ok: true, data: { id: "refund-1", status: "pending", amountKobo: 450000 } });
+
+describe("Admin workspace", () => {
+  it("Overview: greets the signed-in admin and searches the server snapshot", () => {
     renderWithAdmin(<AdminOverviewView snapshot={adminDashboard} />);
-
-    expect(screen.getByText("Platform overview")).toBeInTheDocument();
-    expect(screen.getByText("Today's GMV")).toBeInTheDocument();
-    expect(screen.getByText("Active Deliveries")).toBeInTheDocument();
-
-    // Omni-search
-    const searchInput = screen.getByLabelText("Universal admin search");
-    fireEvent.change(searchInput, { target: { value: "Amaka" } });
+    expect(screen.getByRole("heading", { name: "Welcome, Ada" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Universal admin search"), { target: { value: "Amaka" } });
     expect(screen.getByText("Kitchen: Amaka's Kitchen")).toBeInTheDocument();
   });
 
-  it("Access: allows switching role personas and acknowledging checkpoints", () => {
-    renderWithAdmin(<AdminAccessView snapshot={adminDashboard} />);
-
-    expect(screen.getByText("Admin access checkpoint")).toBeInTheDocument();
-    const opsRoleButton = screen.getByRole("button", { name: /Operations Lead/i });
-    fireEvent.click(opsRoleButton);
-
-    expect(screen.getByText("operations")).toBeInTheDocument();
+  it("Access: shows the session admin, says MFA is not available, and makes no 2FA/IP/persona claims", () => {
+    renderWithAdmin(<AdminAccessView />);
+    expect(screen.getByText(/signed in as/i)).toHaveTextContent("Ada Admin");
+    expect(screen.getByText(/Multi-factor authentication is not available yet/i)).toBeInTheDocument();
+    expect(screen.queryByText(/2FA/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/IP:/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/persona/i)).not.toBeInTheDocument();
   });
 
-  it("Vendors: inspects compliance dossier and approves kitchen storefront", () => {
-    renderWithAdmin(<VendorReviewView vendors={adminDashboard.vendors} />);
-
-    expect(screen.getByText("Vendor reviews")).toBeInTheDocument();
-
-    // Open compliance modal
-    const inspectButtons = screen.getAllByRole("button", { name: /Inspect compliance/i });
-    expect(inspectButtons[0]).toBeDefined();
-    fireEvent.click(inspectButtons[0]!);
-
-    expect(screen.getByText(/Compliance Dossier:/i)).toBeInTheDocument();
-    expect(screen.getByText("Verified Settlement Bank Account (NUBAN)")).toBeInTheDocument();
-  });
-
-  it("Customers: inspects Customer 360 profile and toggles restriction modal", () => {
+  it("Customers: Customer 360 shows real addresses without invented fallbacks", () => {
     renderWithAdmin(<CustomerReviewView customers={adminDashboard.customers} />);
-
-    expect(screen.getByText("Customers")).toBeInTheDocument();
-
-    // Click Customer 360
-    const profileButtons = screen.getAllByRole("button", { name: /Customer 360/i });
-    expect(profileButtons[0]).toBeDefined();
-    fireEvent.click(profileButtons[0]!);
-
-    expect(screen.getByText("Saved Delivery Locations")).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: /Customer 360/i })[0]!);
     expect(screen.getByText("12 Community Road, Ikotun, Lagos")).toBeInTheDocument();
   });
 
-  it("Orders: opens manifest and logs kitchen mediation", () => {
-    renderWithAdmin(<OrderReviewView orders={adminDashboard.orders} />);
+  it("Orders: refunds go through a confirm dialog with one idempotency key, and the manifest has no invented address", async () => {
+    const onRefund = refundOk();
+    const paid = { ...adminDashboard.orders[0]!, order: { ...adminDashboard.orders[0]!.order, paymentStatus: "paid" as const } };
+    renderWithAdmin(<OrderReviewView orders={[paid]} onRefund={onRefund} />, { ...adminDashboard, orders: [paid] });
 
-    expect(screen.getByText("Order intervention")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Order manifest/i }));
+    expect(screen.queryByText("Delivery Address")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Refund order/i }));
 
-    const manifestButtons = screen.getAllByRole("button", { name: /Order manifest/i });
-    expect(manifestButtons[0]).toBeDefined();
-    fireEvent.click(manifestButtons[0]!);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm refund" }));
+    expect(await screen.findByText(/at least 3 characters/i)).toBeInTheDocument();
+    expect(onRefund).not.toHaveBeenCalled();
 
-    expect(screen.getByText(/Order Manifest #/i)).toBeInTheDocument();
-
-    const closeButtons = screen.getAllByRole("button", { name: /Close/i });
-    fireEvent.click(closeButtons[0]!);
-
-    const mediationButtons = screen.getAllByRole("button", { name: /Kitchen mediation/i });
-    expect(mediationButtons[0]).toBeDefined();
-    fireEvent.click(mediationButtons[0]!);
-
-    expect(screen.getByText(/Kitchen Mediation: #/i)).toBeInTheDocument();
-    const saveButton = screen.getByRole("button", { name: /Save mediation log/i });
-    fireEvent.click(saveButton);
+    fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Kitchen never prepared the order" } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm refund" }));
+    await waitFor(() => expect(onRefund).toHaveBeenCalledTimes(1));
+    const [orderId, input] = onRefund.mock.calls[0]!;
+    expect(orderId).toBe(paid.order.id);
+    expect(input).toMatchObject({ reason: "Kitchen never prepared the order" });
+    expect(input.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
+    expect(input).not.toHaveProperty("amountKobo");
+    expect(await screen.findByRole("status")).toHaveTextContent(/Refund pending/);
   });
 
-  it("Disputes: inspects evidence and resolves dispute claim", () => {
-    renderWithAdmin(<DisputesView disputes={adminDashboard.disputes} />);
-
-    expect(screen.getByText("Disputes & resolutions")).toBeInTheDocument();
-
-    const inspectButtons = screen.getAllByRole("button", { name: /Inspect claim & evidence/i });
-    expect(inspectButtons[0]).toBeDefined();
-    fireEvent.click(inspectButtons[0]!);
-
-    expect(screen.getByText(/Dispute Review:/i)).toBeInTheDocument();
-    expect(screen.getByText("Submitted Photographic Evidence")).toBeInTheDocument();
-  });
-
-  it("Moderation: filters categories and flags media content", () => {
+  it("Moderation: lists items", () => {
     renderWithAdmin(<ModerationView items={adminDashboard.moderation} />);
-
-    expect(screen.getByText("Content & reels moderation")).toBeInTheDocument();
     expect(screen.getByText("Jollof Rice & Chicken")).toBeInTheDocument();
   });
 
-  it("Coverage: filters Nigerian states, searches directory hubs, and adds city hub", () => {
+  it("Coverage: auto-discovers hubs from snapshot vendors and opens the add-hub dialog", () => {
     renderWithAdmin(<AdminDeliveryView zones={adminDashboard.deliveryZones} />);
-
-    expect(screen.getByText("Regional coverage & marketplace directory")).toBeInTheDocument();
-    expect(screen.getByText("Active Nigerian States")).toBeInTheDocument();
-    expect(screen.getByText("Standardized City Hubs")).toBeInTheDocument();
-
-    // Verify auto-discovered hub from registered kitchen (Butter & Crumb in Surulere)
     expect(screen.getByText("Surulere")).toBeInTheDocument();
-    expect(screen.getByText("Auto-detected from kitchen")).toBeInTheDocument();
-
-    // Filter by State tab
-    const abujaTab = screen.getByRole("button", { name: /Abuja/i });
-    fireEvent.click(abujaTab);
-    expect(screen.getByText("Wuse 2")).toBeInTheDocument();
-
-    // Open Add Hub modal
-    const addHubButton = screen.getByRole("button", { name: /Add city \/ neighborhood hub/i });
-    fireEvent.click(addHubButton);
-    expect(screen.getByText("Add Regional Hub to Directory")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Add city \/ neighborhood hub/i }));
+    expect(screen.getByRole("dialog", { name: "Add Regional Hub to Directory" })).toBeInTheDocument();
   });
 
-  it("Finance: displays weekly payout ledger and triggers batch disbursement", () => {
-    renderWithAdmin(<AdminFinanceView finance={adminDashboard.finance} />);
-
-    expect(screen.getByText("Platform finance & settlements")).toBeInTheDocument();
-    expect(screen.getByText("Weekly Vendor Payout Ledger")).toBeInTheDocument();
-    expect(screen.getByText("Amaka's Kitchen")).toBeInTheDocument();
+  it("Finance: payouts are disabled, accounts masked, and null metrics shown as not available", () => {
+    const finance: AdminDashboardSnapshot["finance"] = { ...adminDashboard.finance, platformRevenue: null, commissionRatePercent: undefined };
+    renderWithAdmin(<AdminFinanceView finance={finance} />);
+    expect(screen.getByText(/no settlement, refund, or payout transfer is connected/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Payout batch: not available yet/i })).toBeDisabled();
+    expect(screen.getAllByText("Not available yet").length).toBeGreaterThan(0);
+    expect(screen.getByText("•••• 6789")).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent("0123456789");
   });
 
-  it("Analytics: renders performance metrics, time range filters, and top dishes", () => {
-    renderWithAdmin(<AdminAnalyticsView analytics={adminDashboard.analytics} />);
-
-    expect(screen.getByText("Platform analytics & insights")).toBeInTheDocument();
-    expect(screen.getByText("Average Kitchen Prep Time")).toBeInTheDocument();
-    expect(screen.getByText("Top Selling Dishes")).toBeInTheDocument();
+  it("Analytics: shows server figures and no invented time ranges", () => {
+    renderWithAdmin(<AdminAnalyticsView analytics={{ ...adminDashboard.analytics, avgPrepMinutes: undefined }} />);
+    expect(screen.getByText("Average Kitchen Prep Time").closest("article")).toHaveTextContent("Not available yet");
+    expect(screen.queryByRole("button", { name: "Last 30 Days" })).not.toBeInTheDocument();
   });
 
-  it("Roles & Audit: lists authorized staff and displays audit trail", () => {
-    renderWithAdmin(<AdminRolesView roles={adminDashboard.roles} />);
-    expect(screen.getByText("Roles, staff & permissions")).toBeInTheDocument();
-    expect(screen.getByText("Granular RBAC Permissions Matrix")).toBeInTheDocument();
-
-    renderWithAdmin(<AdminAuditView entries={adminDashboard.auditLog} />);
-    expect(screen.getByText("Immutable audit trail")).toBeInTheDocument();
+  it("Roles & Audit: local actions are recorded as preview entries", () => {
+    renderWithAdmin(
+      <>
+        <AdminRolesView roles={adminDashboard.roles} />
+        <AdminAuditView entries={adminDashboard.auditLog} />
+      </>,
+    );
+    fireEvent.click(screen.getAllByRole("button", { name: /Deactivate|Activate/ })[0]!);
+    expect(screen.getAllByText("Preview — not saved").length).toBeGreaterThan(0);
   });
 
-  it("Settings: controls maintenance banner and Emergency Ordering Kill-Switch", () => {
-    renderWithAdmin(<AdminSettingsView settings={adminDashboard.settings} />);
+  it("Settings: the checkout freeze calls the API action and reflects the returned status", async () => {
+    const onSetFreeze = vi.fn().mockResolvedValue({
+      ok: true,
+      data: { checkoutFrozen: true, reason: "Payment provider outage", updatedAt: "2026-12-22T10:00:00.000Z" },
+    });
+    renderWithAdmin(<AdminSettingsView settings={adminDashboard.settings} onSetFreeze={onSetFreeze} />);
+    expect(screen.getByLabelText("Support email")).toBeInTheDocument();
+    expect(screen.getByLabelText("Customer service-fee label")).toBeInTheDocument();
 
-    expect(screen.getByText("Emergency Immediate Ordering Kill-Switch")).toBeInTheDocument();
-
-    const killSwitch = screen.getByLabelText("Toggle Emergency Platform Kill-Switch");
-    fireEvent.click(killSwitch);
-
-    expect(screen.getByText("Live Emergency Banner Text Shown to Customers:")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Freeze checkout/ }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: "Payment provider outage" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Freeze checkout" }));
+    await waitFor(() => expect(onSetFreeze).toHaveBeenCalledWith({ enabled: true, reason: "Payment provider outage" }));
+    expect(await screen.findByText("Checkout is now paused for all customers.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Lift checkout freeze/ })).toBeInTheDocument();
   });
 });

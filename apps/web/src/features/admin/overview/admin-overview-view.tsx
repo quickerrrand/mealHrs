@@ -21,10 +21,12 @@ import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Status } from "@/components/ui/status";
 import { useAdminActivity } from "@/lib/admin-activity-context";
+import { formatMoneyOrNA } from "@/lib/format-or-na";
 
 export function AdminOverviewView({ snapshot }: Readonly<{ snapshot: AdminDashboardSnapshot }>) {
   const {
-    activeRole,
+    adminName,
+    deliveryZones,
     vendors,
     disputes,
     orders,
@@ -92,31 +94,19 @@ export function AdminOverviewView({ snapshot }: Readonly<{ snapshot: AdminDashbo
       <header className="admin-page-head">
         <div>
           <p className="admin-eyebrow">Platform overview</p>
-          <h1>Good afternoon, {snapshot.access.name.split(" ")[0]}</h1>
-          <p>
-            Logged in with{" "}
-            <strong>
-              {activeRole === "super_admin"
-                ? "Super Admin"
-                : activeRole === "operations"
-                  ? "Operations"
-                  : activeRole === "support"
-                    ? "Support"
-                    : "Finance"}
-            </strong>{" "}
-            credentials. Monitor operations, live marketplace activity, and trust queues.
-          </p>
+          <h1>Welcome, {adminName.split(" ")[0]}</h1>
+          <p>Monitor operations, marketplace activity, and trust queues.</p>
         </div>
         <div className="admin-presence">
           <Status tone={emergencyKillSwitchEnabled ? "danger" : "success"}>
-            {emergencyKillSwitchEnabled ? "Emergency Pause Active" : "Workspace live"}
+            {emergencyKillSwitchEnabled ? "Checkout paused" : "Checkout open"}
           </Status>
           <Button
             size="sm"
             variant={maintenanceBannerEnabled ? "primary" : "secondary"}
             onClick={() => toggleMaintenanceBanner()}
           >
-            {maintenanceBannerEnabled ? "Hide global banner" : "Broadcast banner"}
+            {maintenanceBannerEnabled ? "Hide banner (preview)" : "Show banner (preview)"}
           </Button>
         </div>
       </header>
@@ -125,14 +115,14 @@ export function AdminOverviewView({ snapshot }: Readonly<{ snapshot: AdminDashbo
       {emergencyKillSwitchEnabled ? (
         <aside className="admin-feedback" style={{ borderColor: "#fca5a5", background: "#fef2f2", color: "#991b1b" }} role="alert">
           <Flame size={16} aria-hidden="true" style={{ display: "inline", verticalAlign: "middle", marginRight: 8 }} />
-          <strong>Emergency Kill-Switch Engaged:</strong> Customer immediate ordering is temporarily paused platform-wide. Scheduled pre-orders remain active.
+          <strong>Checkout freeze is on:</strong> new customer checkouts are paused. Manage it in Settings.
         </aside>
       ) : null}
 
       {maintenanceBannerEnabled ? (
         <aside className="admin-feedback" role="status">
           <CheckCircle2 size={16} aria-hidden="true" style={{ display: "inline", verticalAlign: "middle", marginRight: 8 }} />
-          <strong>Global Platform Notice Active:</strong> Maintenance notice is broadcasting live across Customer discovery and Vendor dashboards.
+          <strong>Maintenance banner (preview):</strong> shown in this admin tab only. Customers and vendors do not see it yet.
         </aside>
       ) : null}
 
@@ -154,8 +144,8 @@ export function AdminOverviewView({ snapshot }: Readonly<{ snapshot: AdminDashbo
             <TrendingUp size={18} />
           </div>
           <div>
-            <span style={{ fontSize: "0.68rem", color: "var(--color-muted)", display: "block" }}>Today&apos;s GMV</span>
-            <strong style={{ fontSize: "1.05rem", fontWeight: 600 }}>{formatMoney(snapshot.finance.grossOrderValue)}</strong>
+            <span style={{ fontSize: "0.68rem", color: "var(--color-muted)", display: "block" }}>Gross order value</span>
+            <strong style={{ fontSize: "1.05rem", fontWeight: 600 }}>{formatMoneyOrNA(snapshot.finance.grossOrderValue)}</strong>
           </div>
         </div>
 
@@ -164,8 +154,8 @@ export function AdminOverviewView({ snapshot }: Readonly<{ snapshot: AdminDashbo
             <Truck size={18} />
           </div>
           <div>
-            <span style={{ fontSize: "0.68rem", color: "var(--color-muted)", display: "block" }}>Active Deliveries</span>
-            <strong style={{ fontSize: "1.05rem", fontWeight: 600 }}>14 in-transit</strong>
+            <span style={{ fontSize: "0.68rem", color: "var(--color-muted)", display: "block" }}>Orders needing review</span>
+            <strong style={{ fontSize: "1.05rem", fontWeight: 600 }}>{reviewOrders.length}</strong>
           </div>
         </div>
 
@@ -186,7 +176,7 @@ export function AdminOverviewView({ snapshot }: Readonly<{ snapshot: AdminDashbo
             </div>
             <div>
               <span style={{ fontSize: "0.68rem", color: "var(--color-muted)", display: "block" }}>Nationwide Footprint</span>
-              <strong style={{ fontSize: "0.95rem", fontWeight: 600 }}>4 Active States</strong>
+              <strong style={{ fontSize: "0.95rem", fontWeight: 600 }}>{new Set(deliveryZones.map((zone) => zone.state ?? "Lagos")).size} states</strong>
             </div>
           </div>
           <Link
@@ -420,7 +410,7 @@ export function AdminOverviewView({ snapshot }: Readonly<{ snapshot: AdminDashbo
             <ArrowUpRight aria-hidden="true" />
           </Link>
           <Link href="/admin/finance">
-            Vendor payout ledger
+            Finance
             <ArrowUpRight aria-hidden="true" />
           </Link>
         </div>
@@ -428,10 +418,10 @@ export function AdminOverviewView({ snapshot }: Readonly<{ snapshot: AdminDashbo
 
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
         <p className="admin-preview-note">
-          Platform preview mode. All simulated compliance checks, rider dispatches, and bank settlements update live across this workspace.
+          Checkout freeze and refunds are saved by MealHrs. Other actions in this workspace are local previews and are not saved.
         </p>
         <Link href="/admin/access" style={{ fontSize: "0.68rem", color: "var(--color-green-700)", fontWeight: 600 }}>
-          Switch Admin Persona &rarr;
+          Your admin access &rarr;
         </Link>
       </div>
     </div>

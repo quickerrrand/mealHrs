@@ -6,16 +6,13 @@ import { DishControls } from "@/features/dishes/dish-controls";
 import { areaName } from "@/features/location/area-copy";
 import { getActiveAreaId } from "@/lib/active-area";
 import { repositories } from "@/lib/repositories";
-import { PreviewDishDetail } from "@/features/dishes/preview-dish-detail";
 
 export default async function DishPage({ params }: Readonly<{ params: Promise<{ dishId: string }> }>) {
   const [{ dishId }, activeAreaId] = await Promise.all([params, getActiveAreaId()]);
-  const [result, dashboardResult] = await Promise.all([repositories.catalog.getDish(asDishId(dishId)), repositories.vendor.getDashboard()]);
+  const result = await repositories.catalog.getDish(asDishId(dishId));
   if (!result.ok) {
-    if (!dashboardResult.ok) notFound();
-    const eligibility = await repositories.delivery.checkEligibility({ vendorId: dashboardResult.data.vendor.id, areaId: activeAreaId });
-    if (!eligibility.ok) throw new Error(eligibility.error.message);
-    return <PreviewDishDetail dishId={dishId} vendor={dashboardResult.data.vendor} eligibility={eligibility.data} areaName={areaName(activeAreaId)} now={new Date().toISOString()} />;
+    if (result.error.code === "not_found") notFound();
+    throw new Error(result.error.message);
   }
   const eligibility = await repositories.delivery.checkEligibility({ vendorId: result.data.vendor.id, areaId: activeAreaId });
   if (!eligibility.ok) throw new Error(eligibility.error.message);

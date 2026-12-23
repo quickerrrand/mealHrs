@@ -1,8 +1,11 @@
-import { fail, ok, type AppRepositories, type CheckoutInput } from "@mealhrs/contracts";
-import { asDishId, asOrderId, asVendorId, ngn, type AreaId, type DishId, type MealDropId, type OfferId, type Order, type OrderId, type VendorId, type WeeklyMealPlan } from "@mealhrs/domain";
-import { addresses, areas, cart, dishes, mealDrops, offers, orders, posts, profile, vendors } from "./data";
+import { fail, ok, type AppRepositories, type Issue, type PaymentStatusResponse, type Quote, type QuoteInput } from "@mealhrs/contracts";
+import { asOrderId, ngn, type AreaId, type CartItem, type DishId, type MealDropId, type OfferId, type Order, type OrderId, type VendorId } from "@mealhrs/domain";
+import { addresses, areas, dishes, mealDrops, offers, orders, posts, profile, vendors } from "./data";
 import { vendorDashboard } from "./vendor-dashboard";
 import { adminDashboard } from "./admin-dashboard";
+import { operatorAdminMocks, operatorVendorMocks } from "./operator";
+import { customerMocks } from "./customer"; // Phase 4 customer (web end-user agent)
+import { postMocks, weeklyPlanMocks } from "./content";
 
 const notFound = (label: string) => fail({ code: "not_found", message: `${label} was not found.`, retryable: false });
 
@@ -22,20 +25,74 @@ const toFeedItem = (post: (typeof posts)[number]) => {
   };
 };
 
-const sampleWeeklyPlan: WeeklyMealPlan = {
-  id: "weekly-amaka-lunch", vendorId: asVendorId("vendor-amaka"), name: "Amaka's weekly lunches", description: "Fresh lunches prepared on Monday and Wednesday.",
-  imageUrl: "/assets/hero-jollof.png", weeklyPrice: ngn(8000), status: "published", capacity: 20, enrollmentCutoffHours: 24,
-  days: [{ dayOfWeek: 1, items: [{ dishId: asDishId("dish-jollof-chicken"), portions: 1 }], fulfillmentStart: "12:00", fulfillmentEnd: "14:00" },
-    { dayOfWeek: 3, items: [{ dishId: asDishId("dish-jollof-chicken"), portions: 1 }], fulfillmentStart: "12:00", fulfillmentEnd: "14:00" }],
-  fulfillmentModes: ["delivery", "pickup"],
-};
+// Mock mode never fakes a saved mutation: vendor/admin writes need the HTTP API.
+const previewOnly = (what: string) => `${what}: not available in this frontend preview (no API connected). Nothing was saved.`;
+
+/* ----------------------- Preview commerce (mock mode only) ----------------------- */
+// Deterministic in-memory stand-ins for the server quote, checkout and payment simulator.
+// They exist so local development and tests run without the API; nothing here is a real order or payment.
+
+const PREVIEW_SERVICE_FEE_KOBO = 25_000;
+const PREVIEW_DELIVERY_FEE_KOBO = 120_000;
+const previewOrders = new Map<string, Order>();
+const previewPayments = new Map<string, PaymentStatusResponse>();
+const previewCheckouts = new Map<string, { order: Order; reference: string }>();
+let previewSequence = 0;
+
+export function quotePreview(input: QuoteInput, now: Date = new Date()): Quote {
+  const issues: Issue[] = [];
+  const lines: Quote["lines"][number][] = [];
+  const drop = input.mealDropId ? mealDrops.find((candidate) => candidate.id === input.mealDropId) : undefined;
+  for (const item of input.items) {
+    const offer = findOffer(item.offerId);
+    const dish = offer ? findDish(offer.dishId) : undefined;
+    if (!offer || !dish) {
+      issues.push({ code: "unavailable", offerId: item.offerId, message: "This item is no longer on the menu." });
+      continue;
+    }
+    if (offer.vendorId !== input.vendorId) {
+      issues.push({ code: "wrong_vendor", offerId: offer.id, message: `${dish.name} is from a different kitchen.` });
+      continue;
+    }
+    if (offer.availability.status === "unavailable") {
+      issues.push({ code: "unavailable", offerId: offer.id, message: `${dish.name}: ${offer.availability.reason}` });
+    }
+    if (input.orderingMode === "meal_drop") {
+      const dropItem = drop?.items.find((candidate) => candidate.offerId === offer.id);
+      if (!drop || !dropItem) issues.push({ code: "unavailable", offerId: offer.id, message: `${dish.name} is not part of this Meal Drop.` });
+      else if (Date.parse(drop.cutoffAt) <= now.getTime() || drop.status === "cutoff_passed") issues.push({ code: "cutoff_passed", offerId: offer.id, message: "Ordering for this Meal Drop has closed." });
+      else if (item.quantity > dropItem.quantityLimit) issues.push({ code: "quantity_limit", offerId: offer.id, message: `You can pre-order up to ${dropItem.quantityLimit} of ${dish.name}.` });
+    }
+    const choices = dish.optionGroups.flatMap((group) => group.choices);
+    const optionsNaira = (item.optionIds ?? []).reduce((sum, optionId) => sum + (choices.find((choice) => choice.id === optionId)?.priceDelta.amount ?? 0), 0);
+    const unitKobo = (offer.price.amount + optionsNaira) * 100;
+    lines.push({ offerId: offer.id, dishId: dish.id, name: dish.name, quantity: item.quantity, unitKobo, lineKobo: unitKobo * item.quantity });
+  }
+  let eligibility: Quote["eligibility"] = { status: "eligible" };
+  if (input.fulfillmentMode === "delivery") {
+    if (input.areaId === "area-ikeja") eligibility = { status: "outside_area", reason: "This kitchen does not deliver to Ikeja yet." };
+    else if (input.vendorId === "vendor-butter-crumb") eligibility = { status: "mode_unavailable", reason: "This kitchen offers pickup only." };
+  }
+  if (eligibility.status !== "eligible") issues.push({ code: "not_eligible", message: eligibility.reason ?? "Delivery is not available." });
+  const subtotalKobo = lines.reduce((sum, line) => sum + line.lineKobo, 0);
+  const deliveryFeeKobo = input.fulfillmentMode === "delivery" ? PREVIEW_DELIVERY_FEE_KOBO : 0;
+  const tipKobo = input.tipKobo ?? 0;
+  return {
+    currency: "NGN",
+    lines,
+    subtotalKobo,
+    deliveryFeeKobo,
+    serviceFeeKobo: PREVIEW_SERVICE_FEE_KOBO,
+    tipKobo,
+    totalKobo: subtotalKobo + deliveryFeeKobo + PREVIEW_SERVICE_FEE_KOBO + tipKobo,
+    eligibility,
+    issues,
+  };
+}
+
+const findPreviewOrder = (orderId: string) => previewOrders.get(orderId) ?? orders.find((candidate) => candidate.id === orderId);
 
 export const mockRepositories: AppRepositories = {
-  weeklyPlans: {
-    async listByVendor(vendorId) { return ok(vendorId === sampleWeeklyPlan.vendorId ? [sampleWeeklyPlan] : []); },
-    async get(planId) { return planId === sampleWeeklyPlan.id ? ok(sampleWeeklyPlan) : notFound("Weekly meal plan"); },
-    async listMine() { return ok([]); },
-  },
   discovery: {
     async getFeed({ mode, areaId, cursor }) {
       const start = cursor ? Number.parseInt(cursor, 10) : 0;
@@ -136,94 +193,92 @@ export const mockRepositories: AppRepositories = {
     },
   },
   commerce: {
-    async getCart() {
-      return ok(cart);
-    },
     async getOrders() {
-      return ok(orders);
+      return ok([...previewOrders.values(), ...orders]);
     },
     async getOrder(orderId: OrderId) {
-      const order = orders.find((candidate) => candidate.id === orderId);
+      const order = findPreviewOrder(orderId);
       return order ? ok(order) : notFound("Order");
     },
-    async checkout(input: CheckoutInput) {
-      const vendor = findVendor(input.vendorId);
-      if (!vendor) return notFound("Kitchen");
-      if (input.items.length === 0) return fail({ code: "invalid", message: "Choose at least one dish.", retryable: false });
-      if (input.fulfillmentMode === "delivery" && (!input.deliveryAddress.trim() || input.areaId === "area-ikeja")) {
-        return fail({ code: "unavailable", message: "Delivery is unavailable for this address.", retryable: false });
+    async quote(input) {
+      return ok(quotePreview(input));
+    },
+    async checkout(input) {
+      const existing = previewCheckouts.get(input.idempotencyKey);
+      if (existing) {
+        return ok({ order: existing.order, payment: { provider: "simulator", reference: existing.reference, authorizationUrl: `/checkout/payment-result?reference=${existing.reference}&simulated=1` } });
       }
-      const pricedItems: Order["items"][number][] = [];
-      for (const item of input.items) {
-        const dish = findDish(item.dishId);
-        const offer = item.offerId
-          ? findOffer(item.offerId)
-          : offers.find((candidate) => candidate.dishId === item.dishId && candidate.orderingMode === "immediate");
-        if (!dish || !offer || offer.dishId !== dish.id || offer.vendorId !== vendor.id ||
-          offer.orderingMode !== "immediate" || offer.availability.status !== "available_now" ||
-          !offer.availableFulfillment.includes(input.fulfillmentMode) ||
-          !Number.isInteger(item.quantity) || item.quantity < 1) {
-          return fail({ code: "unavailable", message: "A selected dish is unavailable.", retryable: false });
-        }
-        const selectedOptions: Order["items"][number]["selectedOptions"][number][] = [];
-        for (const option of item.selectedOptions) {
-          const choice = dish.optionGroups.flatMap((group) => group.choices).find((candidate) => candidate.name === option.value);
-          if (!choice || !choice.available) {
-            return fail({ code: "invalid", message: "A selected option is invalid.", retryable: false });
-          }
-          selectedOptions.push({ name: option.name, value: option.value, priceDelta: choice.priceDelta });
-        }
-        pricedItems.push({
-          id: `preview-${pricedItems.length + 1}`,
-          dishId: dish.id,
-          offerId: offer.id,
-          name: dish.name,
-          imageUrl: dish.imageUrl,
-          unitPrice: offer.price,
-          quantity: item.quantity,
-          selectedOptions,
-        });
+      const quote = quotePreview(input);
+      if (quote.issues.length) {
+        return fail({ code: "conflict", message: "Some items need attention.", retryable: false, apiCode: "checkout_issues", issues: quote.issues });
       }
-      const orderId = asOrderId(`order-mh-${Math.floor(10000 + Math.random() * 90000)}`);
-      const reference = `MH-${Math.floor(20000 + Math.random() * 80000)}`;
-      const subtotal = pricedItems.reduce((sum, item) => sum +
-        (item.unitPrice.amount + item.selectedOptions.reduce((optionSum, option) => optionSum + option.priceDelta.amount, 0)) * item.quantity, 0);
-      const deliveryFee = input.fulfillmentMode === "delivery" ? 1200 : 0;
-      const serviceFee = 250;
-      const mockOrder: Order = {
+      previewSequence += 1;
+      const orderId = asOrderId(`order-preview-${previewSequence}`);
+      const reference = `MH-PREVIEW-${previewSequence}`;
+      const items: CartItem[] = quote.lines.map((line) => {
+        const dish = findDish(line.dishId);
+        return { id: `${line.offerId}-${previewSequence}`, dishId: line.dishId, offerId: line.offerId, name: line.name, imageUrl: dish?.imageUrl ?? "", unitPrice: ngn(line.unitKobo / 100), quantity: line.quantity, selectedOptions: [] };
+      });
+      const order: Order = {
         id: orderId,
         reference,
         vendorId: input.vendorId,
-        vendorName: vendor.name,
-        orderingMode: "immediate",
+        vendorName: findVendor(input.vendorId)?.name ?? "Kitchen",
+        orderingMode: input.orderingMode,
         fulfillmentMode: input.fulfillmentMode,
         fulfillmentStatus: "scheduled",
         orderStatus: "pending_vendor",
         paymentStatus: "pending",
-        fulfillmentWindow: "35–50 min",
-        subtotal: ngn(subtotal),
-        deliveryFee: ngn(deliveryFee),
-        serviceFee: ngn(serviceFee),
-        total: ngn(subtotal + deliveryFee + serviceFee),
+        fulfillmentWindow: "Preview window",
+        subtotal: ngn(quote.subtotalKobo / 100),
+        deliveryFee: ngn(quote.deliveryFeeKobo / 100),
+        serviceFee: ngn(quote.serviceFeeKobo / 100),
+        total: ngn(quote.totalKobo / 100),
         createdAt: new Date().toISOString(),
-        items: pricedItems,
-        events: [{ label: "Checkout preview", occurredAt: "Just now", detail: "This preview was not saved or paid." }],
+        items,
+        events: [{ label: "Preview order created", occurredAt: "Just now", detail: "Awaiting simulated payment." }],
+        pickupCode: null,
       };
+      previewOrders.set(orderId, order);
+      previewCheckouts.set(input.idempotencyKey, { order, reference });
+      previewPayments.set(reference, { reference, orderId, paymentStatus: "pending", orderStatus: "pending_vendor" });
+      return ok({ order, payment: { provider: "simulator", reference, authorizationUrl: `/checkout/payment-result?reference=${reference}&simulated=1` } });
+    },
+    async getPaymentStatus(reference: string) {
+      const status = previewPayments.get(reference);
+      return status ? ok(status) : notFound("Payment");
+    },
+    async completeSimulatedPayment(reference: string, { outcome }) {
+      const status = previewPayments.get(reference);
+      if (!status) return notFound("Payment");
+      if (status.paymentStatus !== "pending") return ok(null);
+      const paymentStatus = outcome === "success" ? "paid" : "failed";
+      previewPayments.set(reference, { ...status, paymentStatus });
+      const order = previewOrders.get(status.orderId);
+      if (order) previewOrders.set(order.id, { ...order, paymentStatus });
+      return ok(null);
+    },
+    async getPlatformStatus() {
+      return ok({ checkoutFrozen: false, reason: null, updatedAt: "2026-01-01T00:00:00.000Z" });
+    },
+  },
+  auth: {
+    async requestOtp() {
+      return ok({ sent: true, devCode: "000000" });
+    },
+    async verifyOtp({ phone, code, name }) {
+      if (code !== "000000") return fail({ code: "invalid", message: "That code is not correct.", retryable: false, apiCode: "validation_failed" });
       return ok({
-        success: true,
-        order: mockOrder,
+        user: { id: "preview-user", role: "customer", vendorId: null, name: name ?? "Preview customer", phone },
+        sessionToken: "preview-session-token",
+        expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
       });
     },
-    async verifyPayment(reference: string) {
-      const order = orders.find((candidate) => candidate.reference === reference || candidate.id === reference);
-      if (!order) return notFound("Order");
-      return ok({
-        success: true,
-        status: order.paymentStatus,
-        orderId: order.id,
-        reference: order.reference,
-        paystackReference: `pstk_${order.id}`,
-      });
+    async getMe() {
+      return ok({ id: "preview-user", role: "customer", vendorId: null, name: "Preview customer", phone: null });
+    },
+    async logout() {
+      return ok(null);
     },
   },
   account: {
@@ -238,10 +293,24 @@ export const mockRepositories: AppRepositories = {
     async getDashboard() {
       return ok(vendorDashboard);
     },
+    async transitionOrder() {
+      return fail({ code: "unavailable", message: previewOnly("Order updates"), retryable: false });
+    },
+    ...operatorVendorMocks, // Phase 4 operator (web operator agent)
   },
   admin: {
     async getDashboard() {
       return ok(adminDashboard);
     },
+    async setKillswitch() {
+      return fail({ code: "unavailable", message: previewOnly("The checkout freeze"), retryable: false });
+    },
+    async refundOrder() {
+      return fail({ code: "unavailable", message: previewOnly("Refunds"), retryable: false });
+    },
+    ...operatorAdminMocks, // Phase 4 operator (web operator agent)
   },
+  customer: customerMocks, // Phase 4 customer (web end-user agent)
+  weeklyPlans: weeklyPlanMocks,
+  posts: postMocks,
 };

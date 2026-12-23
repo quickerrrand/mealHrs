@@ -1,9 +1,17 @@
+import { setHoursAction, updateStorefrontAction } from "@/features/vendor/catalog-actions";
+import { CatalogStorefrontView } from "@/features/vendor/catalog/catalog-settings-views";
 import { StorefrontView } from "@/features/vendor/insights/vendor-insights";
-import { repositories } from "@/lib/repositories";
-import { notFound } from "next/navigation";
+import { loadVendorCatalog, loadVendorDashboard } from "@/features/vendor/vendor-data";
+import { usesHttpApi } from "@/lib/repositories";
 
 export default async function StorefrontPage() {
-  const result = await repositories.vendor.getDashboard();
-  if (!result.ok) notFound();
-  return <StorefrontView storefront={result.data.storefront} />;
+  if (usesHttpApi) {
+    const catalog = await loadVendorCatalog();
+    return (
+      <CatalogStorefrontView storefront={catalog.storefront} hours={catalog.hours} onSaveStorefront={updateStorefrontAction} onSaveHours={setHoursAction} />
+    );
+  }
+  // Mock mode: the local frontend preview (nothing is saved).
+  const data = await loadVendorDashboard();
+  return <StorefrontView storefront={data.storefront} />;
 }

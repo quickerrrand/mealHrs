@@ -15,10 +15,15 @@ async function main() {
   try {
     const address = await app.listen({ port, host });
     console.log(`MealHrs API server listening on ${address}`);
+    // Drain in-flight requests on deploy/stop instead of dropping them.
+    process.once("SIGTERM", () => void app.close().then(() => process.exit(0)));
   } catch (err) {
     console.error("Error starting server:", err);
     process.exit(1);
   }
 }
 
-main();
+main().catch((err: unknown) => {
+  console.error("Error starting server:", err);
+  process.exit(1);
+});

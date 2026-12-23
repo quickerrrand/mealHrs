@@ -13,6 +13,8 @@ import { ResultRow } from "@/features/discovery/result-row";
 import { SegmentedTabs, type TabItem } from "../discovery/segmented-tabs";
 import styles from "../discovery/discovery.module.css";
 import { useCustomerActivity } from "@/lib/customer-activity-context";
+import { formatRating } from "@/lib/format-or-na";
+import { SocialErrorNotice } from "./social-error-notice";
 
 export function SavedContent({
   allMeals = [],
@@ -22,12 +24,13 @@ export function SavedContent({
 }: Readonly<{
   allMeals?: readonly MealListing[];
   allVendors?: readonly Vendor[];
+  /** GET /v1/discovery/saved-posts (fixtures in mock mode). */
   savedPosts?: readonly FeedItem[];
   tabs?: readonly TabItem[];
 }>) {
-  const { isMealSaved, isVendorSaved, toggleSaveVendor, isPostSaved, toggleSavePost, savedPostsLoaded } =
+  const { isMealSaved, isVendorSaved, toggleSaveVendor, isPostSaved, toggleSavePost, socialReady } =
     useCustomerActivity();
-  const visiblePosts = savedPosts.filter((item) => !savedPostsLoaded || isPostSaved(item.post.id));
+  const visiblePosts = savedPosts.filter(({ post }) => !socialReady || isPostSaved(post.id));
 
   const savedMeals = useMemo(
     () => allMeals.filter((m) => isMealSaved(m.dish.id) || isMealSaved(m.offer.id)),
@@ -39,7 +42,7 @@ export function SavedContent({
     [allVendors, isVendorSaved],
   );
 
-  if (fallbackTabs && allMeals.length === 0 && allVendors.length === 0 && savedPosts.length === 0) {
+  if (fallbackTabs && allMeals.length === 0 && allVendors.length === 0) {
     return <SegmentedTabs items={fallbackTabs} />;
   }
 
@@ -74,13 +77,21 @@ export function SavedContent({
       label: `Food stories (${visiblePosts.length})`,
       panel: visiblePosts.length > 0 ? (
         <div className={styles.resultList}>
-          {visiblePosts.map(({ post, vendor }) => {
-            const image = post.media.kind === "carousel" ? post.media.items[0]?.src : post.media.kind === "video" ? post.media.poster : post.media.src;
-            return <div key={post.id} style={{ display: "grid", gridTemplateColumns: "1fr auto", alignItems: "center", gap: 12 }}>
-              <ResultRow href={`/discover?post=${encodeURIComponent(post.id)}`} imageUrl={image || "/assets/dish-placeholder.svg"} imageAlt={post.caption} title={post.caption} description={vendor.name} meta={<Status tone="success">Saved</Status>} />
-              <Button size="sm" variant="ghost" onClick={() => toggleSavePost(post.id)} aria-label={`Remove saved post: ${post.caption}`}>Remove</Button>
-            </div>;
-          })}
+          <SocialErrorNotice />
+          {visiblePosts.map(({ post, vendor }) => (
+            <div key={post.id} style={{ display: "grid", gridTemplateColumns: "1fr auto", alignItems: "center", gap: 12 }}>
+              <ResultRow
+                href={`/k/${vendor.slug}`}
+                imageUrl={post.media.kind === "carousel" ? (post.media.items[0]?.src ?? vendor.coverUrl) : post.media.kind === "video" ? (post.media.poster ?? vendor.coverUrl) : post.media.src}
+                imageAlt={post.media.kind === "carousel" ? (post.media.items[0]?.alt ?? vendor.name) : post.media.alt}
+                title={vendor.name}
+                description={post.caption}
+              />
+              <Button size="sm" variant="ghost" onClick={() => toggleSavePost(post.id)} aria-label={`Remove ${vendor.name} story from saved`}>
+                Saved ✓
+              </Button>
+            </div>
+          ))}
         </div>
       ) : (
         <EmptyState
@@ -111,7 +122,7 @@ export function SavedContent({
                   imageUrl={vendor.avatarUrl}
                   imageAlt={vendor.name}
                   title={vendor.name}
-                  description={`${vendor.publicArea} · ${vendor.rating}`}
+                  description={`${vendor.publicArea} · ${formatRating(vendor.rating)}`}
                   meta={<Status tone="success">Saved</Status>}
                 />
                 <Button

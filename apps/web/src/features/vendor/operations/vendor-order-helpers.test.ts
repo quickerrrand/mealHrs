@@ -6,6 +6,7 @@ import {
   nextActionLabel,
   nextStage,
   orderLineTotalAmount,
+  transitionEvent,
 } from "./vendor-order-helpers";
 
 const sampleOrder: VendorOrder = {
@@ -75,5 +76,18 @@ describe("vendor order lifecycle & prep helpers", () => {
         instructions: ["MH-9001: Keep pepper on the side"],
       },
     ]);
+  });
+});
+
+describe("transitionEvent", () => {
+  it("maps each stage to the API event that advances it, matching nextStage", () => {
+    expect(transitionEvent("pending_vendor", "delivery")).toBe("accept");
+    expect(transitionEvent("confirmed", "delivery")).toBe("start_preparing");
+    expect(transitionEvent("preparing", "pickup")).toBe("mark_ready");
+    expect(transitionEvent("ready", "delivery")).toBe("dispatch");
+    expect(transitionEvent("ready", "pickup")).toBe("complete");
+    expect(transitionEvent("out_for_delivery", "delivery")).toBe("complete");
+    expect(transitionEvent("delivered", "delivery")).toBeNull();
+    expect(transitionEvent("cancelled", "pickup")).toBeNull();
   });
 });

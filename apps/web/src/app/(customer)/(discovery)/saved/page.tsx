@@ -9,8 +9,9 @@ export default async function SavedPage() {
     repositories.discovery.getFollowedVendors(),
     repositories.discovery.getSavedPosts(),
   ]);
-  const vendors = vendorsResult.ok ? vendorsResult.data : [];
-  const posts = postsResult.ok ? postsResult.data : [];
+  if (!vendorsResult.ok) throw new Error(vendorsResult.error.message);
+  if (!postsResult.ok) throw new Error(postsResult.error.message);
+  const vendors = vendorsResult.data;
 
   return (
     <div className="page">
@@ -21,7 +22,7 @@ export default async function SavedPage() {
           <p>Meals, drops and kitchens you want to come back to.</p>
         </div>
       </div>
-      <SavedContent allMeals={meals} allVendors={vendors} savedPosts={posts} />
+      <SavedContent allMeals={meals} allVendors={vendors} savedPosts={postsResult.data} />
     </div>
   );
 }

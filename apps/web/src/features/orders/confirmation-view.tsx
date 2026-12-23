@@ -1,89 +1,44 @@
-"use client";
-
 import type { Order } from "@mealhrs/domain";
-import { formatMoney, ngn } from "@mealhrs/domain";
-import { Check } from "lucide-react";
+import { formatMoney } from "@mealhrs/domain";
+import { Check, Clock3 } from "lucide-react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
-import { useCartStore } from "@/features/cart/cart-store";
+import { orderStatusLabel } from "./order-status";
 
+/** Receipt built only from the server order (H-20): totals, status and pickup PIN come from the API. */
 export function ConfirmationView({ order }: Readonly<{ order: Order }>) {
-  const preview = useCartStore((state) => state.paymentPreview);
-  const itemCount = preview?.cart.items.reduce((count, item) => count + item.quantity, 0) ?? order.items.reduce((count, item) => count + item.quantity, 0);
-  const total = preview ? formatMoney(ngn(preview.total)) : formatMoney(order.total);
-  const isPickup = preview?.fulfillment === "pickup" || order.fulfillmentMode === "pickup";
-  const fulfillment = isPickup ? "Pickup" : "Vendor delivery";
-  const vendorName = preview?.vendorName ?? order.vendorName;
+  const itemCount = order.items.reduce((count, item) => count + item.quantity, 0);
+  const isPickup = order.fulfillmentMode === "pickup";
   const isPaid = order.paymentStatus === "paid";
 
   return (
     <div className="commerce-result-wrap">
       <section className="commerce-result">
-        <div className="commerce-result-icon"><Check /></div>
-        <p className="commerce-eyebrow">
-          {isPaid ? "Order confirmed · Paid via Paystack" : "Order preview confirmed"}
-        </p>
-        <h1>
-          {isPaid ? `${vendorName} has your order!` : `${vendorName} has your preview order`}
-        </h1>
+        <div className={`commerce-result-icon ${isPaid ? "" : "pending"}`}>{isPaid ? <Check /> : <Clock3 />}</div>
+        <p className="commerce-eyebrow">{orderStatusLabel(order)}</p>
+        <h1>{isPaid ? `${order.vendorName} has your order` : `Your ${order.vendorName} order is not paid yet`}</h1>
         <p>
           {isPaid
-            ? "Payment confirmed via Paystack. Your ticket has been forwarded to the kitchen and is being prepared."
-            : "These details carry through from checkout. No payment was collected and no order was sent to the kitchen."}
+            ? "Payment is confirmed. The kitchen will accept and prepare your order; you can track each step."
+            : "We haven't confirmed payment for this order. Don't pay again — check the order status for updates."}
         </p>
-        <span className="commerce-reference">
-          {isPaid ? "Order reference" : "Preview reference"} · {order.reference}
-        </span>
+        <span className="commerce-reference">Order reference · {order.reference}</span>
         <div className="commerce-money" style={{ margin: "22px 0", textAlign: "left" }}>
-          <div className="commerce-money-row">
-            <span>Fulfillment</span>
-            <strong>{fulfillment}</strong>
-          </div>
-          {isPickup && preview?.pickupDetails ? (
-            <>
-              <div className="commerce-money-row">
-                <span>Collection point</span>
-                <strong>{preview.pickupDetails.address}</strong>
-              </div>
-              {preview.pickupDetails.landmark ? (
-                <div className="commerce-money-row">
-                  <span>Landmark</span>
-                  <strong>{preview.pickupDetails.landmark}</strong>
-                </div>
-              ) : null}
-              <div className="commerce-money-row">
-                <span>Collection hours</span>
-                <strong>{preview.pickupDetails.windowNote}</strong>
-              </div>
-            </>
+          <div className="commerce-money-row"><span>Fulfillment</span><strong>{isPickup ? "Pickup" : "Vendor delivery"}</strong></div>
+          <div className="commerce-money-row"><span>Window</span><strong>{order.fulfillmentWindow}</strong></div>
+          <div className="commerce-money-row"><span>Items</span><strong>{itemCount}</strong></div>
+          {isPickup && order.pickupCode ? (
+            <div className="commerce-money-row"><span>Pickup verification PIN</span><strong style={{ letterSpacing: 2, color: "#185437" }}>{order.pickupCode}</strong></div>
           ) : null}
-          <div className="commerce-money-row">
-            <span>Items</span>
-            <strong>{itemCount}</strong>
-          </div>
-          {isPickup ? (
-            <div className="commerce-money-row">
-              <span>Pickup verification PIN</span>
-              <strong style={{ letterSpacing: 2, color: "#185437" }}>4821</strong>
-            </div>
-          ) : null}
-          <div className="commerce-money-row commerce-total">
-            <span>{isPaid ? "Total paid" : "Preview total"}</span>
-            <strong>{total}</strong>
-          </div>
+          <div className="commerce-money-row"><span>Food</span><strong>{formatMoney(order.subtotal)}</strong></div>
+          <div className="commerce-money-row"><span>Delivery</span><strong>{formatMoney(order.deliveryFee)}</strong></div>
+          <div className="commerce-money-row"><span>Service charge</span><strong>{formatMoney(order.serviceFee)}</strong></div>
+          <div className="commerce-money-row commerce-total"><span>{isPaid ? "Total paid" : "Order total"}</span><strong>{formatMoney(order.total)}</strong></div>
         </div>
         <div className="commerce-stack">
-          {isPaid ? (
-            <Button asChild>
-              <Link href={`/orders/${order.id}`}>Track order progress</Link>
-            </Button>
-          ) : null}
-          <Button asChild variant={isPaid ? "secondary" : "primary"}>
-            <Link href="/discover">Keep discovering</Link>
-          </Button>
-          <Button asChild variant="secondary">
-            <Link href="/orders">View order history</Link>
-          </Button>
+          <Button asChild><Link href={`/orders/${order.id}`}>Track order progress</Link></Button>
+          <Button asChild variant="secondary"><Link href="/orders">View order history</Link></Button>
+          <Button asChild variant="ghost"><Link href="/discover">Keep discovering</Link></Button>
         </div>
       </section>
     </div>

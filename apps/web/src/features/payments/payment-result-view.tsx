@@ -1,165 +1,89 @@
 "use client";
 
-import { Check, Clock3, RotateCcw, X } from "lucide-react";
+import type { PaymentStatusResponse } from "@mealhrs/contracts";
+import { Check, Clock3, X } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState, type ReactNode } from "react";
-import { formatMoney, ngn } from "@mealhrs/domain";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { Notice } from "@/components/ui/notice";
 import { useCartStore } from "@/features/cart/cart-store";
+import { completeSimulatedPaymentAction, getPaymentStatusAction } from "@/features/checkout/actions";
 
-export type PaymentPreviewInitialState = "pending" | "failed";
-type PaymentState = PaymentPreviewInitialState | "success";
+const POLL_INTERVAL_MS = 2_000;
+const MAX_POLLS = 15;
 
-export function PaymentResultView({
-  initialState = "pending",
-  reference,
-  orderId,
-}: Readonly<{
-  initialState?: PaymentPreviewInitialState | undefined;
-  reference?: string | undefined;
-  orderId?: string | undefined;
-}>) {
-  const preview = useCartStore((state) => state.paymentPreview);
-  const [state, setState] = useState<PaymentState>(initialState);
-  const [confirmedOrder, setConfirmedOrder] = useState<{
-    orderId?: string;
-    reference?: string;
-    status?: string;
-  } | null>(null);
+type ViewState =
+  | Readonly<{ kind: "checking" }>
+  | Readonly<{ kind: "status"; status: PaymentStatusResponse }>
+  | Readonly<{ kind: "unconfirmed" }>
+  | Readonly<{ kind: "unknown" }>;
+
+/**
+ * Shows only what the server reports for this reference (C-4, H-1, M-8): pending, paid or failed.
+ * Polls GET /v1/payments/:reference/status through a server action; never marks anything paid itself.
+ */
+export function PaymentResultView({ reference, simulatorControls = false }: Readonly<{ reference?: string | undefined; simulatorControls?: boolean }>) {
+  const [state, setState] = useState<ViewState>({ kind: "checking" });
+  const [simulating, setSimulating] = useState(false);
+  const polls = useRef(0);
+  const clearCart = useCartStore((store) => store.clear);
+
+  const check = useCallback(async () => {
+    if (!reference) return;
+    const result = await getPaymentStatusAction(reference).catch(() => null);
+    if (!result) { setState({ kind: "unconfirmed" }); return; }
+    if (!result.ok) { setState(result.notFound ? { kind: "unknown" } : { kind: "unconfirmed" }); return; }
+    setState({ kind: "status", status: result.status });
+  }, [reference]);
+
+  const status = state.kind === "status" ? state.status : null;
+  const pending = state.kind === "checking" || status?.paymentStatus === "pending";
 
   useEffect(() => {
-    if (state !== "pending") return;
+    if (!reference || !pending) return;
+    if (polls.current >= MAX_POLLS) { setState({ kind: "unconfirmed" }); return; }
+    const timer = window.setTimeout(() => { polls.current += 1; void check(); }, polls.current === 0 ? 0 : POLL_INTERVAL_MS);
+    return () => window.clearTimeout(timer);
+  }, [check, pending, reference, state]);
 
-    if (reference) {
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:4000";
-      fetch(`${apiUrl}/v1/payments/paystack/verify/${encodeURIComponent(reference)}`)
-        .then((res) => {
-          if (!res.ok) throw new Error("Payment verification failed");
-          return res.json();
-        })
-        .then((data) => {
-          if (data.success || data.status === "paid") {
-            useCartStore.getState().clear();
-            setConfirmedOrder({
-              orderId: data.orderId || orderId,
-              reference: data.reference || reference,
-              status: data.status,
-            });
-            setState("success");
-          } else {
-            setState("failed");
-          }
-        })
-        .catch(() => {
-          setState("failed");
-        });
-    } else {
-      const timer = window.setTimeout(() => setState("success"), 1300);
-      return () => window.clearTimeout(timer);
-    }
-  }, [reference, orderId, state]);
+  useEffect(() => { if (status?.paymentStatus === "paid") clearCart(); }, [clearCart, status?.paymentStatus]);
 
-  const total = preview?.total ?? 4950;
-  const itemCount = preview?.cart.items.reduce((count, item) => count + item.quantity, 0) ?? 1;
-  const vendorName = preview?.vendorName ?? "Amaka's Kitchen";
-  const paymentMethodLabel = "Paystack (Card, Transfer & USSD)";
-  const summary = { itemCount, total, vendorName, paymentMethodLabel };
+  const simulate = async (outcome: "success" | "failed") => {
+    if (!reference) return;
+    setSimulating(true);
+    await completeSimulatedPaymentAction(reference, outcome).catch(() => false);
+    setSimulating(false);
+    polls.current = 0;
+    await check();
+  };
 
-  if (state === "failed") {
-    return (
-      <PaymentResultFrame
-        icon={<X />}
-        tone="failed"
-        title="Payment preview was not completed"
-        description="No charge was made. Your order details are still saved in this preview, so you can safely try again."
-        summary={summary}
-        action={
-          <>
-            <Button onClick={() => setState("pending")}>
-              <RotateCcw size={16} />
-              Try preview again
-            </Button>
-            <Button asChild variant="secondary">
-              <Link href="/checkout">Return to checkout</Link>
-            </Button>
-          </>
-        }
-      />
-    );
+  if (!reference || state.kind === "unknown") {
+    return <Frame icon={<X />} tone="failed" title="We couldn't find this payment" description="There is no payment with this reference on your account. Check your orders for the latest status." action={<Button asChild><Link href="/orders">View your orders</Link></Button>} />;
   }
 
-  if (state === "success") {
-    const isLiveVerification = Boolean(reference && confirmedOrder);
-    const targetOrderId = confirmedOrder?.orderId || orderId || "order-mh-20481";
-
-    if (isLiveVerification) {
-      return (
-        <PaymentResultFrame
-          icon={<Check />}
-          title="Payment successful!"
-          description="Your payment via Paystack was verified. The kitchen has received your ticket and is preparing your meal."
-          summary={summary}
-          action={
-            <>
-              <Button asChild>
-                <Link href={`/orders/${targetOrderId}`}>Track live order progress</Link>
-              </Button>
-              <Button asChild variant="secondary">
-                <Link href={`/orders/confirmation/${targetOrderId}`}>View order receipt</Link>
-              </Button>
-            </>
-          }
-        />
-      );
-    }
-
-    return (
-      <PaymentResultFrame
-        icon={<Check />}
-        title="Payment preview complete"
-        description="Your order details have been carried into this confirmation preview. No payment provider was contacted and no real charge was made."
-        summary={summary}
-        action={
-          <Button asChild>
-            <Link href="/orders/confirmation/order-mh-20481">View order confirmation</Link>
-          </Button>
-        }
-      />
-    );
+  if (status?.paymentStatus === "paid" || status?.paymentStatus === "refund_pending" || status?.paymentStatus === "refunded") {
+    return <Frame icon={<Check />} title="Payment confirmed" description="Your payment was verified. The kitchen will accept and prepare your order." reference={status.reference} action={<><Button asChild><Link href={`/orders/confirmation/${status.orderId}`}>View order confirmation</Link></Button><Button asChild variant="secondary"><Link href={`/orders/${status.orderId}`}>Track order</Link></Button></>} />;
   }
 
-  return (
-    <PaymentResultFrame
-      icon={<Clock3 />}
-      tone="pending"
-      title="Processing your payment preview"
-      description="We’re securely checking your order details. This should only take a moment."
-      summary={summary}
-      action={
-        <span className="commerce-hint" role="status" aria-live="polite">
-          Confirming your preview…
-        </span>
-      }
-    />
-  );
+  if (status?.paymentStatus === "failed") {
+    return <Frame icon={<X />} tone="failed" title="Payment was not completed" description="The payment provider reported that this payment did not go through. If money left your account, it will be reversed by your bank or Paystack." reference={status.reference} action={<><Button asChild><Link href="/checkout">Return to checkout</Link></Button><Button asChild variant="secondary"><Link href={`/orders/${status.orderId}`}>View order</Link></Button></>} />;
+  }
+
+  if (state.kind === "unconfirmed") {
+    return <Frame icon={<Clock3 />} tone="pending" title="Payment not confirmed yet" description="We couldn't confirm your payment yet. Don't pay again — check your order status." reference={reference} action={<><Button asChild><Link href="/orders">Check your order status</Link></Button><Button type="button" variant="secondary" onClick={() => { polls.current = 0; setState({ kind: "checking" }); }}>Check again</Button></>} />;
+  }
+
+  return <Frame icon={<Clock3 />} tone="pending" title="Confirming your payment" description="We're waiting for the payment provider to confirm. This usually takes a few seconds. Don't pay again." reference={reference} action={<>
+    <span className="commerce-hint" role="status" aria-live="polite">Checking payment status…</span>
+    {simulatorControls && status ? <>
+      <Notice tone="warning">Test mode: no real payment provider is connected. These buttons simulate the provider&apos;s response and are never shown in production.</Notice>
+      <Button type="button" disabled={simulating} onClick={() => void simulate("success")}>Simulate successful payment</Button>
+      <Button type="button" variant="secondary" disabled={simulating} onClick={() => void simulate("failed")}>Simulate failed payment</Button>
+    </> : null}
+  </>} />;
 }
 
-function PaymentResultFrame({
-  action,
-  description,
-  icon,
-  summary,
-  title,
-  tone = "",
-}: Readonly<{
-  action: ReactNode;
-  description: string;
-  icon: ReactNode;
-  summary: { itemCount: number; total: number; vendorName: string; paymentMethodLabel?: string | undefined };
-  title: string;
-  tone?: string;
-}>) {
-  const itemLabel = `${summary.itemCount} item${summary.itemCount === 1 ? "" : "s"}`;
+function Frame({ action, description, icon, reference, title, tone = "" }: Readonly<{ action: ReactNode; description: string; icon: ReactNode; reference?: string; title: string; tone?: string }>) {
   return (
     <div className="commerce-result-wrap">
       <section className="commerce-result">
@@ -167,25 +91,8 @@ function PaymentResultFrame({
         <p className="commerce-eyebrow">Secure payment</p>
         <h1>{title}</h1>
         <p>{description}</p>
-        <div className="commerce-money" style={{ margin: "22px 0", textAlign: "left" }}>
-          <div className="commerce-money-row">
-            <span>Order</span>
-            <strong>
-              {summary.vendorName} · {itemLabel}
-            </strong>
-          </div>
-          {summary.paymentMethodLabel ? (
-            <div className="commerce-money-row">
-              <span>Payment rail</span>
-              <strong>{summary.paymentMethodLabel}</strong>
-            </div>
-          ) : null}
-          <div className="commerce-money-row commerce-total">
-            <span>Total</span>
-            <strong>{formatMoney(ngn(summary.total))}</strong>
-          </div>
-        </div>
-        <div className="commerce-stack">{action}</div>
+        {reference ? <span className="commerce-reference">Payment reference · {reference}</span> : null}
+        <div className="commerce-stack" style={{ marginTop: 22 }}>{action}</div>
       </section>
     </div>
   );

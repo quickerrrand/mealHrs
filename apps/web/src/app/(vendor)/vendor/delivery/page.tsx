@@ -1,19 +1,17 @@
+import { replaceZonesAction } from "@/features/vendor/catalog-actions";
+import { CatalogZonesView } from "@/features/vendor/catalog/catalog-settings-views";
 import { DeliveryView } from "@/features/vendor/insights/vendor-insights";
-import { repositories } from "@/lib/repositories";
-import { notFound } from "next/navigation";
+import { loadVendorCatalog, loadVendorDashboard } from "@/features/vendor/vendor-data";
+import { repositories, usesHttpApi } from "@/lib/repositories";
 
 export default async function DeliveryPage() {
-  const [result, areasResult] = await Promise.all([
-    repositories.vendor.getDashboard(),
-    repositories.delivery.getAreas(),
-  ]);
-  if (!result.ok) notFound();
-  return (
-    <DeliveryView
-      zones={result.data.deliveryZones}
-      pickupSettings={result.data.pickupSettings}
-      availableAreas={areasResult.ok ? areasResult.data : []}
-      liveApi={process.env.USE_HTTP_API === "true" || process.env.NEXT_PUBLIC_USE_HTTP_API === "true"}
-    />
-  );
+  const areasResult = await repositories.delivery.getAreas();
+  const areas = areasResult.ok ? areasResult.data : [];
+  if (usesHttpApi) {
+    const catalog = await loadVendorCatalog();
+    return <CatalogZonesView zones={catalog.zones} areas={areas} onSave={replaceZonesAction} />;
+  }
+  // Mock mode: the local frontend preview (nothing is saved).
+  const data = await loadVendorDashboard();
+  return <DeliveryView zones={data.deliveryZones} pickupSettings={data.pickupSettings} availableAreas={areas} />;
 }

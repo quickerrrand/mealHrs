@@ -12,15 +12,9 @@ describe("effective Meal Drop status",()=>{it("closes an open drop when the inje
     const dish: Dish = { id: asDishId("dish-clock"), vendorId: vendor.id, name: "Timed meal", slug: "timed", description: "Timed", category: "Rice", imageUrl: "/assets/hero-jollof.png", allergens: [], optionGroups: [] };
     const offer: MenuOffer = { id: asOfferId("offer-clock"), dishId: dish.id, vendorId: vendor.id, orderingMode: "meal_drop", mealDropId: asMealDropId("drop-clock"), price: ngn(1000), availability: { status: "preorder", cutoffAt: "2026-11-08T18:00:00+01:00", fulfillmentWindow: "Later" }, availableFulfillment: ["delivery"] };
     const drop: MealDrop = { id: offer.mealDropId, vendorId: vendor.id, slug: "clock", name: "Timed Drop", description: "Timed", imageUrl: dish.imageUrl, timezone: "Africa/Lagos", cutoffAt: "2026-11-08T18:00:00+01:00", fulfillmentDate: "2026-11-09", fulfillmentWindow: "Noon", status: "open", capacity: 10, remainingCapacity: 10, items: [{ dishId: dish.id, offerId: offer.id, quantityLimit: 1 }] };
-    const props = { now: "2026-11-08T15:30:00+01:00", areaName: "Egbe", mealDrop: drop, vendor, eligibility: { status: "eligible" as const, vendorId: vendor.id, areaId: asAreaId("area-egbe"), deliveryFee: ngn(500), estimate: "20 min" }, selections: [{ dish, offer, quantityLimit: 1 }] };
-    const { rerender } = render(<DropControls {...props} />);
+    render(<DropControls now="2026-11-08T15:30:00+01:00" areaName="Egbe" mealDrop={drop} vendor={vendor} eligibility={{ status: "eligible", vendorId: vendor.id, areaId: asAreaId("area-egbe"), deliveryFee: ngn(500), estimate: "20 min" }} selections={[{ dish, offer, quantityLimit: 1 }]} />);
     expect(screen.getByText("Order cutoff closing soon!")).toBeVisible();
     expect(screen.getByText("02h : 30m : 00s")).toBeVisible();
     expect(screen.getByRole("button", { name: /Add pre-order/ })).not.toBeDisabled();
-    rerender(<DropControls {...props} liveApi />);
-    expect(screen.getByRole("button", { name: "Pre-ordering unavailable" })).toBeDisabled();
-    expect(screen.getByText(/No portion will be held or charged/)).toBeVisible();
-    rerender(<DropControls {...props} mealDrop={{ ...drop, status: "paused" }} />);
-    expect(screen.getByRole("button", { name: "Paused" })).toBeDisabled();
   });
 });

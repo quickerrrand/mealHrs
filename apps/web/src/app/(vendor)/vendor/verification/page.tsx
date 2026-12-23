@@ -1,14 +1,12 @@
 import { VendorVerificationView } from "@/features/vendor/insights/vendor-verification-view";
-import { repositories } from "@/lib/repositories";
-import { notFound } from "next/navigation";
+import { loadVendorDashboard } from "@/features/vendor/vendor-data";
 
 export default async function VendorVerificationPage() {
-  const result = await repositories.vendor.getDashboard();
-  if (!result.ok) notFound();
+  const data = await loadVendorDashboard();
   return (
     <VendorVerificationView
-      verification={result.data.verification}
-      payoutAccount={result.data.payoutAccount}
+      verification={data.verification}
+      payoutAccount={data.payoutAccount}
     />
   );
 }

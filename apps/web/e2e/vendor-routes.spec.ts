@@ -7,6 +7,7 @@ const vendorRoutes = [
   "/vendor/menu",
   "/vendor/drops",
   "/vendor/content",
+  "/vendor/weekly-plans",
   "/vendor/customers",
   "/vendor/delivery",
   "/vendor/earnings",
@@ -16,6 +17,9 @@ const vendorRoutes = [
   "/vendor/verification",
   "/vendor/notifications",
   "/vendor/support",
+  "/vendor/payouts",
+  "/apply",
+  "/apply/status",
 ] as const;
 
 for (const route of vendorRoutes) {
@@ -171,4 +175,39 @@ test("vendor forms, new vendor sections, and mobile navigation remain reachable 
     await expect(page.getByRole("navigation", { name: "More vendor pages" })).toHaveCount(0);
     await expect(more).toBeFocused();
   }
+});
+
+test("vendor notifications, payouts and kitchen application never fake a saved action", async ({ page }) => {
+  await page.goto("/vendor/notifications");
+  await expect(page.locator("main")).toContainText("New paid order MH-20481");
+  await page.getByRole("button", { name: 'Mark "New paid order MH-20481" as read' }).click();
+  await expect(page.locator("main").getByRole("alert")).toContainText("Nothing was saved");
+
+  await page.goto("/vendor/payouts");
+  await expect(page.getByRole("heading", { name: "Not available yet" })).toBeVisible();
+
+  await page.goto("/apply");
+  await page.getByLabel("Kitchen name").fill("Egbe Soup Corner");
+  await page.getByLabel("Food category").fill("Soups");
+  await page.getByLabel("Public area name").fill("Egbe, Lagos");
+  await page.getByLabel(/Kitchen address/).fill("12 Community Road, Egbe");
+  await page.getByLabel("Egbe, Lagos").check();
+  await page.getByLabel("Bank name").fill("Preview Bank");
+  await page.getByLabel("Account name").fill("Ada Obi");
+  await page.getByLabel(/Account number/).fill("12345");
+  await page.getByRole("button", { name: "Submit application" }).click();
+  await expect(page.getByText("Enter the 10-digit NUBAN account number.")).toBeVisible();
+  await page.getByLabel(/Account number/).fill("0123456789");
+  await page.getByRole("button", { name: "Submit application" }).click();
+  await expect(page.locator("main").getByRole("alert")).toContainText("Nothing was saved");
+  await expect(page).toHaveURL(/\/apply$/);
+});
+
+test("weekly plan saves are refused in the frontend preview", async ({ page }) => {
+  await page.goto("/vendor/weekly-plans");
+  await page.getByLabel("Plan name").fill("Lunch week");
+  await page.getByLabel("Weekly price (₦)").fill("9000");
+  await page.getByLabel("Description").fill("Weekday lunches");
+  await page.getByRole("button", { name: "Save weekly plan" }).click();
+  await expect(page.locator(".notice--danger")).toContainText("Nothing was saved");
 });

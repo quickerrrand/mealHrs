@@ -96,33 +96,6 @@ describe("catalog mock integrity", () => {
 });
 
 describe("discovery, commerce, and account mock adapters", () => {
-  it("prices a pending checkout preview from catalog fixtures without recording payment", async () => {
-    const before = await mockRepositories.commerce.getOrders();
-    const result = await mockRepositories.commerce.checkout({
-      clientRequestId: "11111111-1111-4111-8111-111111111111",
-      vendorId: asVendorId("vendor-amaka"),
-      fulfillmentMode: "delivery",
-      areaId: asAreaId("area-ikotun"),
-      deliveryAddress: "12 Community Road, Ikotun",
-      items: [{
-        dishId: asDishId("dish-jollof-chicken"),
-        offerId: asOfferId("offer-jollof-now"),
-        quantity: 2,
-        selectedOptions: [{ name: "Choose your protein", value: "Smoked turkey" }],
-      }],
-    });
-
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.data.order.paymentStatus).toBe("pending");
-      expect(result.data.order.orderStatus).toBe("pending_vendor");
-      expect(result.data.order.subtotal.amount).toBe(8000);
-      expect(result.data.order.total.amount).toBe(9450);
-      expect(result.data.order.events[0]?.detail).toContain("not saved or paid");
-    }
-    expect(await mockRepositories.commerce.getOrders()).toEqual(before);
-  });
-
   it("discovery: getFeed, search, getSavedPosts, getFollowedVendors", async () => {
     const feed = await mockRepositories.discovery.getFeed({
       mode: "near_me",
@@ -143,10 +116,7 @@ describe("discovery, commerce, and account mock adapters", () => {
     expect(followed.ok).toBe(true);
   });
 
-  it("commerce: getCart, getOrders, getOrder", async () => {
-    const cart = await mockRepositories.commerce.getCart();
-    expect(cart.ok).toBe(true);
-
+  it("commerce: getOrders, getOrder", async () => {
     const orders = await mockRepositories.commerce.getOrders();
     expect(orders.ok).toBe(true);
     if (orders.ok && orders.data.length > 0) {
@@ -170,5 +140,53 @@ describe("discovery, commerce, and account mock adapters", () => {
 
     const adminDash = await mockRepositories.admin.getDashboard();
     expect(adminDash.ok).toBe(true);
+  });
+
+  it("commerce: preview quote prices on the server side and checkout is idempotent", async () => {
+    const input = {
+      vendorId: asVendorId("vendor-amaka"),
+      orderingMode: "immediate" as const,
+      fulfillmentMode: "pickup" as const,
+      items: [{ offerId: asOfferId("offer-jollof-now"), quantity: 3 }],
+    };
+    const quote = await mockRepositories.commerce.quote(input);
+    expect(quote.ok && quote.data.issues).toEqual([]);
+    expect(quote.ok && quote.data.totalKobo).toBe(3 * 350_000 + 25_000);
+
+    const wrong = await mockRepositories.commerce.quote({ ...input, vendorId: asVendorId("vendor-butter-crumb") });
+    expect(wrong.ok && wrong.data.issues.map((issue) => issue.code)).toContain("wrong_vendor");
+
+    const idempotencyKey = "4b1c8a52-1d7e-4f0a-9d3c-0f3c2a8b9e11";
+    const first = await mockRepositories.commerce.checkout({ ...input, idempotencyKey });
+    const second = await mockRepositories.commerce.checkout({ ...input, idempotencyKey });
+    expect(first.ok && second.ok && first.data.order.id === second.data.order.id).toBe(true);
+    if (!first.ok) return;
+    const pending = await mockRepositories.commerce.getPaymentStatus(first.data.payment.reference);
+    expect(pending.ok && pending.data.paymentStatus).toBe("pending");
+    await mockRepositories.commerce.completeSimulatedPayment(first.data.payment.reference, { outcome: "success" });
+    const paid = await mockRepositories.commerce.getPaymentStatus(first.data.payment.reference);
+    expect(paid.ok && paid.data.paymentStatus).toBe("paid");
+    expect((await mockRepositories.commerce.getPaymentStatus("unknown")).ok).toBe(false);
+  });
+});
+
+describe("weekly plan and post mock adapters", () => {
+  it("read fixtures whose dishes exist, and never fake a saved write", async () => {
+    const plans = await mockRepositories.weeklyPlans.listByVendor(asVendorId("vendor-amaka"));
+    expect(plans.ok && plans.data.length).toBe(1);
+    if (plans.ok) {
+      for (const item of plans.data.flatMap((plan) => plan.days.flatMap((day) => day.items))) {
+        expect(dishes.some((dish) => dish.id === item.dishId)).toBe(true);
+      }
+    }
+    const writes = [
+      await mockRepositories.weeklyPlans.request("wplan-preview-jollof", { startWeek: "2030-01-07", fulfillmentMode: "pickup" }),
+      await mockRepositories.weeklyPlans.decideRequest("wreq-1", { decision: "accept" }),
+      await mockRepositories.posts.setLiked("post-jollof", true),
+      await mockRepositories.posts.addComment("post-jollof", { body: "Hi" }),
+    ];
+    for (const result of writes) expect(result.ok === false && result.error.message).toContain("Nothing was saved");
+    const social = await mockRepositories.posts.getSocial("post-jollof");
+    expect(social.ok && social.data.comments).toEqual([]);
   });
 });

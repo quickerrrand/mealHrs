@@ -1,71 +1,55 @@
 "use client";
 
-import { zodResolver } from "@hookform/resolvers/zod";
-import { emailSchema } from "@mealhrs/contracts";
-import { useRouter } from "next/navigation";
-import { useState } from "react";
-import { useForm } from "react-hook-form";
-import { z } from "zod";
+import Link from "next/link";
+import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/ui/logo";
-import { useCustomerContext, type SessionUser } from "@/lib/customer-context";
 import styles from "@/features/account/account.module.css";
+import { requestOtpAction, verifyOtpAction } from "./actions";
 
-const schema = z.object({ name: z.string(), email: emailSchema, password: z.string().min(12, "Use at least 12 characters.") });
-type FormValues = z.infer<typeof schema>;
-
-function isSessionUser(value: unknown): value is SessionUser {
-  if (!value || typeof value !== "object") return false;
-  const user = value as Record<string, unknown>;
-  return typeof user.id === "string" && typeof user.name === "string" && typeof user.email === "string" &&
-    (user.role === "customer" || user.role === "vendor" || user.role === "admin");
-}
-
-export function AuthScreen() {
-  const router = useRouter();
-  const { pendingIntent, setPendingIntent, setSessionUser } = useCustomerContext();
+export function AuthScreen({ next, previewMode = false }: Readonly<{ next?: string | undefined; previewMode?: boolean }>) {
   const [mode, setMode] = useState<"signin" | "create">("signin");
+  const [step, setStep] = useState<"phone" | "code">("phone");
+  const [phoneInput, setPhoneInput] = useState("");
+  const [phone, setPhone] = useState("");
+  const [code, setCode] = useState("");
+  const [name, setName] = useState("");
+  const [devCode, setDevCode] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [submitError, setSubmitError] = useState("");
-  const { formState: { errors, isSubmitting }, handleSubmit, register, reset } = useForm<FormValues>({
-    defaultValues: { name: "", email: "", password: "" },
-    resolver: zodResolver(schema),
-  });
+  const [pending, setPending] = useState(false);
 
-  const changeMode = (next: "signin" | "create") => {
-    setMode(next);
+  const changeMode = (nextMode: "signin" | "create") => {
+    setMode(nextMode);
+    setStep("phone");
+    setCode("");
+    setDevCode(null);
     setMessage("");
     setSubmitError("");
-    reset({ name: "", email: "", password: "" });
   };
 
-  const onSubmit = handleSubmit(async ({ name, email, password }) => {
+  const sendCode = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setPending(true);
     setSubmitError("");
-    setMessage("");
-    if (mode === "create" && !name.trim()) { setSubmitError("Enter your name."); return; }
-    try {
-      const response = await fetch(`/api/auth/${mode === "signin" ? "login" : "register"}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(mode === "signin" ? { email, password } : { name: name.trim(), email, password }),
-      });
-      const body: unknown = await response.json();
-      if (!response.ok) {
-        const error = body && typeof body === "object" && "message" in body ? body.message : null;
-        setSubmitError(typeof error === "string" ? error : "Could not complete your request. Please try again.");
-        return;
-      }
-      const user = body && typeof body === "object" && "user" in body ? body.user : null;
-      if (!isSessionUser(user)) throw new Error("Invalid session response");
-      setSessionUser(user);
-      const destination = pendingIntent?.startsWith("/") && !pendingIntent.startsWith("//") ? pendingIntent : user.role === "vendor" ? "/vendor" : "/profile";
-      setPendingIntent(null);
-      router.push(destination);
-      router.refresh();
-    } catch {
-      setSubmitError("Authentication is temporarily unavailable. Please try again.");
-    }
-  });
+    const result = await requestOtpAction(phoneInput);
+    setPending(false);
+    if (!result.ok) { setSubmitError(result.message); return; }
+    setPhone(result.phone);
+    setDevCode(result.devCode ?? null);
+    setStep("code");
+    setMessage(`We sent a 6-digit code to ${result.phone}.`);
+  };
+
+  const verify = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setPending(true);
+    setSubmitError("");
+    // On success the action sets the session cookie and redirects; only failures return here.
+    const result = await verifyOtpAction({ phone, code, ...(mode === "create" ? { name } : {}), ...(next ? { next } : {}) });
+    setPending(false);
+    if (result && !result.ok) setSubmitError(result.message);
+  };
 
   return (
     <div className={styles.accountHero}>
@@ -84,37 +68,40 @@ export function AuthScreen() {
             <button type="button" aria-pressed={mode === "create"} onClick={() => changeMode("create")}>Create account</button>
           </div>
           <h1>{mode === "signin" ? "Welcome back" : "Create your account"}</h1>
-          <p className={styles.intro}>{mode === "signin" ? "Sign in to order, follow kitchens and keep your saved meals together." : "Save meals, follow kitchens and keep every order in one place."}</p>
-          <form className={styles.formStack} onSubmit={onSubmit} noValidate>
-            {submitError ? <div className={styles.warning} role="alert">{submitError}</div> : null}
-            {mode === "create" ? <label className={styles.field}>
-              <span>Name</span>
-              <input className={styles.input} type="text" autoComplete="name" aria-invalid={!!errors.name} {...register("name", { required: true })} />
-              {errors.name ? <small className={styles.error}>Enter your name.</small> : null}
-            </label> : null}
-            <label className={styles.field}>
-              <span>Email address</span>
-              <input
-                className={styles.input}
-                type="email"
-                autoComplete="email"
-                placeholder="teni@example.com"
-                aria-invalid={!!errors.email}
-                {...register("email")}
-              />
-              {errors.email ? <small className={styles.error}>{errors.email.message}</small> : null}
-            </label>
-            <label className={styles.field}>
-              <span>Password</span>
-              <input className={styles.input} type="password" autoComplete={mode === "signin" ? "current-password" : "new-password"} aria-invalid={!!errors.password} {...register("password")} />
-              {errors.password ? <small className={styles.error}>{errors.password.message}</small> : null}
-            </label>
-            <Button block type="submit" disabled={isSubmitting}>
-              {isSubmitting ? "Please wait…" : mode === "signin" ? "Sign in" : "Create account"}
-            </Button>
-          </form>
+          <p className={styles.intro}>{mode === "signin" ? "Sign in with your phone number to order, follow kitchens and keep your saved meals together." : "Use your phone number to save meals, follow kitchens and keep every order in one place."}</p>
+          {submitError ? <div className={styles.warning} role="alert" tabIndex={-1}>{submitError}</div> : null}
+          {step === "phone" ? (
+            <form className={styles.formStack} onSubmit={sendCode} noValidate>
+              <label className={styles.field}>
+                <span>Phone number</span>
+                <input className={styles.input} type="tel" inputMode="tel" autoComplete="tel" placeholder="0803 123 4567" value={phoneInput} onChange={(event) => setPhoneInput(event.target.value)} aria-describedby="phone-hint" required />
+                <small className={styles.hint} id="phone-hint">We&apos;ll text you a 6-digit code. Standard SMS rates may apply.</small>
+              </label>
+              <Button block type="submit" disabled={pending || !phoneInput.trim()}>{pending ? "Sending code…" : "Send code"}</Button>
+            </form>
+          ) : (
+            <form className={styles.formStack} onSubmit={verify} noValidate>
+              {mode === "create" ? (
+                <label className={styles.field}>
+                  <span>Your name</span>
+                  <input className={styles.input} type="text" autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} maxLength={80} />
+                </label>
+              ) : null}
+              <label className={styles.field}>
+                <span>6-digit code</span>
+                <input className={styles.input} type="text" inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" maxLength={6} value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))} aria-describedby="code-hint" required />
+                <small className={styles.hint} id="code-hint">Sent to {phone}. The code expires after 10 minutes.</small>
+              </label>
+              {devCode ? <p className={styles.simulation}>Development code: {devCode} (shown only by a non-production API).</p> : null}
+              <Button block type="submit" disabled={pending || code.length !== 6}>{pending ? "Checking…" : mode === "signin" ? "Sign in" : "Create account"}</Button>
+              <Button block variant="ghost" type="button" onClick={() => { setStep("phone"); setCode(""); setDevCode(null); setMessage(""); }}>Use a different number</Button>
+            </form>
+          )}
           <div className={styles.live} role="status" aria-live="polite">{message}</div>
-          <p className={styles.legal}>By continuing, you agree to MealHrs’ customer terms and privacy notice.</p>
+          <p className={styles.legal}>
+            By continuing, you agree to the MealHrs <Link href="/legal/terms">terms</Link> and acknowledge the <Link href="/legal/privacy">privacy notice</Link>.
+          </p>
+          {previewMode ? <p className={styles.simulation}>Preview mode: no SMS is sent and the code is 000000.</p> : null}
         </div>
       </section>
     </div>

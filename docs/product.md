@@ -51,4 +51,4 @@ The control-room interface covers vendor review, customers, orders, disputes, mo
 - Delivery eligibility belongs to the vendor + area pairing; pickup-only is not the same as unavailable.
 - A Reel/post is content and may link to an offer, but it is not itself an orderable item.
 - A Weekly Meal Plan is a vendor-defined recurring menu, separate from a one-time pre-order batch. Vendors can create plans as a standard feature without paying an activation subscription. Only customers request or eventually pay for a weekly plan.
-- Until payment and capacity activation exist, a customer's weekly-plan request is pending payment. It is not an active subscription, does not reserve a place, and creates no fulfillment order.
+- Payment for weekly plans is not available yet. A customer's request is answered by the kitchen (accept or decline, bounded by plan capacity); it is not a subscription, takes no payment and creates no fulfillment order. See [weekly meal plans](weekly-meal-plans.md).

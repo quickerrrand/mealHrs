@@ -11,7 +11,6 @@ export {
   PageHead,
   Toggle,
 } from "./vendor-insights-primitives";
-export { VendorNotificationsView as NotificationsView } from "./vendor-notifications-view";
 export { VendorSettingsView as SettingsView } from "./vendor-settings-view";
 export { VendorStorefrontView as StorefrontView } from "./vendor-storefront-view";
 export { VendorSupportView as SupportView } from "./vendor-support-view";

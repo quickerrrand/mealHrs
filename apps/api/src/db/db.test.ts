@@ -52,7 +52,8 @@ describe("Database & Seed Integration (PostgreSQL via Drizzle)", () => {
     expect(surulere?.isAutoDiscovered).toBe(true);
   });
 
-  it("exposes underlying PGlite instance in test and local environments", () => {
+  // Only meaningful on the embedded engine; TEST_DATABASE_URL runs use real Postgres.
+  it.skipIf(Boolean(process.env.TEST_DATABASE_URL))("exposes underlying PGlite instance in test and local environments", () => {
     const pglite = getUnderlyingPglite();
     expect(pglite).toBeDefined();
     expect(typeof pglite?.query).toBe("function");

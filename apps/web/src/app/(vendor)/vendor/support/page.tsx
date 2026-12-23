@@ -1,9 +1,7 @@
 import { VendorSupportView } from "@/features/vendor/insights/vendor-support-view";
-import { repositories } from "@/lib/repositories";
-import { notFound } from "next/navigation";
+import { loadVendorDashboard } from "@/features/vendor/vendor-data";
 
 export default async function VendorSupportPage() {
-  const result = await repositories.vendor.getDashboard();
-  if (!result.ok) notFound();
-  return <VendorSupportView orders={[...result.data.immediateOrders, ...result.data.mealDropOrders]} />;
+  const data = await loadVendorDashboard();
+  return <VendorSupportView orders={[...data.immediateOrders, ...data.mealDropOrders]} />;
 }

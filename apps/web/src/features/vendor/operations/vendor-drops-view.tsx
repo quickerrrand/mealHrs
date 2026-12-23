@@ -10,7 +10,7 @@ import {
 import * as Dialog from "@radix-ui/react-dialog";
 import { CalendarDays, Copy, Plus, X } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Status } from "@/components/ui/status";
 import { isCutoffPassed } from "@/features/meal-drops/effective-availability";
@@ -56,22 +56,17 @@ export function VendorDropsView({
   menu = [],
   deliveryZones = [],
   now,
-  httpMode = false,
 }: Readonly<{
   mealDrops: readonly MealDrop[];
   menu?: VendorDashboardSnapshot["menu"];
   deliveryZones?: readonly VendorDeliveryZone[];
   now: string;
-  httpMode?: boolean;
 }>) {
+  void mealDrops;
   const { addMealDrop, mealDrops: previewDrops, updateMealDrop } = useMenuPreview();
   const deliveryPreview = useDeliveryPreview();
   const currentDeliveryZones = deliveryPreview.vendorId ? deliveryPreview.zones : deliveryZones;
-  const [savedDrops, setSavedDrops] = useState<readonly MealDrop[]>(mealDrops);
-  const [loading, setLoading] = useState(httpMode);
-  const [listError, setListError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const drops = httpMode ? savedDrops : previewDrops.length ? previewDrops : mealDrops;
+  const drops = previewDrops.length ? previewDrops : mealDrops;
   const [paused, setPaused] = useState<Set<string>>(new Set());
   const [dialogMode, setDialogMode] = useState<DropDialogMode>(null);
   const [formError, setFormError] = useState("");
@@ -83,33 +78,7 @@ export function VendorDropsView({
   const seqRef = useRef(1);
   const nowMs = new Date(now).getTime();
 
-  useEffect(() => {
-    if (!httpMode) return;
-    let active = true;
-    void fetch("/api/vendor/meal-drops", { cache: "no-store" }).then(async (response) => {
-      if (!response.ok) throw new Error("Could not load saved pre-order batches.");
-      return response.json() as Promise<{ items: MealDrop[] }>;
-    }).then(({ items }) => { if (active) { setSavedDrops(items); setListError(""); } })
-      .catch(() => { if (active) setListError("Could not refresh saved pre-order batches. Showing the last available list."); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [httpMode]);
-
-  const requestDrop = async (method: "POST" | "PATCH", body: object, id?: string) => {
-    const response = await fetch(`/api/vendor/meal-drops${id ? `/${encodeURIComponent(id)}` : ""}`, {
-      method, headers: { "content-type": "application/json" }, body: JSON.stringify(body),
-    });
-    if (!response.ok) {
-      const payload = await response.json().catch(() => ({})) as { error?: string | { message?: string } };
-      throw new Error(typeof payload.error === "string" ? payload.error : payload.error?.message || "Could not save the pre-order batch. Try again.");
-    }
-    const payload = await response.json() as { item: MealDrop };
-    if (!payload.item) throw new Error("The server did not return the saved batch.");
-    setSavedDrops((current) => method === "POST" ? [...current, payload.item] : current.map((drop) => drop.id === payload.item.id ? payload.item : drop));
-    return payload.item;
-  };
-
-  const handleSaveDrop = async (event: FormEvent<HTMLFormElement>) => {
+  const handleSaveDrop = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const name = String(form.get("name") ?? "").trim();
@@ -144,25 +113,6 @@ export function VendorDropsView({
           return entry ? [{ dishId: entry.dish.id, offerId: entry.offer.id, quantityLimit: 4 }] : [];
         });
     if (!matchedItems.length) { setFormError("Select at least one menu dish for this pre-order batch."); return; }
-
-    if (httpMode) {
-      setSaving(true);
-      setFormError("");
-      try {
-        const body = {
-          name, description: description || "Scheduled kitchen batch with automatic cutoff enforcement.",
-          imageUrl: dialogMode?.kind === "edit" ? dialogMode.drop.imageUrl : menu[0]?.dish.imageUrl ?? "/assets/hero-jollof.png",
-          cutoffAt: cutoffIso, fulfillmentDate, fulfillmentStart: fulfillmentStartTime,
-          fulfillmentEnd: fulfillmentEndTime, capacity,
-          items: matchedItems.map(({ dishId, quantityLimit }) => ({ dishId, quantityLimit })),
-        };
-        await requestDrop(dialogMode?.kind === "edit" ? "PATCH" : "POST", body, dialogMode?.kind === "edit" ? dialogMode.drop.id : undefined);
-        setFeedback(`${name} saved.`);
-        setDialogMode(null);
-      } catch (error) { setFormError(error instanceof Error ? error.message : "Could not save the pre-order batch."); }
-      finally { setSaving(false); }
-      return;
-    }
 
     if (dialogMode?.kind === "edit") {
       const target = dialogMode.drop;
@@ -211,7 +161,7 @@ export function VendorDropsView({
     setDialogMode(null);
   };
 
-  const duplicateDrop = async (drop: MealDrop) => {
+  const duplicateDrop = (drop: MealDrop) => {
     const nextCutoff = new Date(nowMs + 4 * 24 * 60 * 60 * 1000).toISOString();
     const nextDate = new Date(nowMs + 5 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
     const copy: MealDrop = {
@@ -223,30 +173,8 @@ export function VendorDropsView({
       status: "open",
       remainingCapacity: drop.capacity,
     };
-    if (httpMode) {
-      setSaving(true);
-      try {
-        const schedule = parseFulfillmentWindow(copy.fulfillmentWindow);
-        await requestDrop("POST", { name: copy.name, description: copy.description, imageUrl: copy.imageUrl,
-          cutoffAt: copy.cutoffAt, fulfillmentDate: copy.fulfillmentDate, fulfillmentStart: schedule.startTime,
-          fulfillmentEnd: schedule.endTime, capacity: copy.capacity,
-          items: copy.items.map(({ dishId, quantityLimit }) => ({ dishId, quantityLimit })) });
-        setFeedback(`Copied "${drop.name}" into a new batch.`);
-      } catch (error) { setFeedback(error instanceof Error ? error.message : "Could not duplicate batch."); }
-      finally { setSaving(false); }
-      return;
-    }
     addMealDrop(copy);
     setFeedback(`Copied "${drop.name}" into a new open batch in this frontend preview.`);
-  };
-
-  const changeStatus = async (drop: MealDrop, status: "open" | "paused" | "cancelled") => {
-    setSaving(true);
-    try {
-      await requestDrop("PATCH", { status }, drop.id);
-      setFeedback(`${drop.name} ${status === "cancelled" ? "closed" : status}.`);
-    } catch (error) { setFeedback(error instanceof Error ? error.message : "Could not update batch status."); }
-    finally { setSaving(false); }
   };
 
   const copyShareUrl = async (drop: MealDrop) => {
@@ -292,21 +220,18 @@ export function VendorDropsView({
           {feedback}
         </p>
       ) : null}
-      {loading ? <p role="status">Loading saved pre-order batches…</p> : null}
-      {listError ? <p role="alert">{listError}</p> : null}
-      {!loading && drops.length === 0 ? <p>No pre-order batches yet.</p> : null}
 
       <section className={styles.list}>
         {drops.map((drop) => {
           const cutoffPassed = isCutoffPassed(drop.cutoffAt, now);
           const statusLabel =
-            drop.status === "cancelled"
-              ? "Cancelled"
-              : cutoffPassed || drop.status === "cutoff_passed"
+            cutoffPassed || drop.status === "cutoff_passed"
               ? "Cutoff passed"
               : drop.remainingCapacity <= 0 || drop.status === "sold_out"
                 ? "Sold out"
-                : (httpMode ? drop.status === "paused" : paused.has(drop.id))
+                : drop.status === "cancelled"
+                  ? "Cancelled"
+                  : paused.has(drop.id)
                       ? "Paused"
                       : "Open for pre-order";
           const isClosed = statusLabel !== "Open for pre-order" && statusLabel !== "Paused";
@@ -342,7 +267,6 @@ export function VendorDropsView({
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={saving}
                   onClick={() => {
                     setFormError("");
                     const schedule = parseFulfillmentWindow(drop.fulfillmentWindow);
@@ -355,7 +279,7 @@ export function VendorDropsView({
                 >
                   Edit
                 </Button>
-                <Button size="sm" variant="secondary" disabled={saving} onClick={() => void duplicateDrop(drop)}>
+                <Button size="sm" variant="secondary" onClick={() => duplicateDrop(drop)}>
                   Duplicate
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => void copyShareUrl(drop)}>
@@ -366,9 +290,7 @@ export function VendorDropsView({
                   <Button
                     size="sm"
                     variant="secondary"
-                    disabled={saving}
                     onClick={() => {
-                      if (httpMode) { void changeStatus(drop, drop.status === "paused" ? "open" : "paused"); return; }
                       setPaused((current) => {
                         const next = new Set(current);
                         if (next.has(drop.id)) next.delete(drop.id);
@@ -380,15 +302,14 @@ export function VendorDropsView({
                       );
                     }}
                   >
-                    {(httpMode ? drop.status === "paused" : paused.has(drop.id)) ? "Resume" : "Pause"}
+                    {paused.has(drop.id) ? "Resume" : "Pause"}
                   </Button>
                 ) : null}
                 <Button
                   size="sm"
                   variant={isClosed ? "secondary" : "danger"}
-                  disabled={isClosed || saving}
+                  disabled={isClosed}
                   onClick={() => {
-                    if (httpMode) { void changeStatus(drop, "cancelled"); return; }
                     updateMealDrop(drop.id, (current) => ({ ...current, status: "cancelled" }));
                     setFeedback(`${drop.name} is closed in this frontend preview.`);
                   }}
@@ -401,7 +322,7 @@ export function VendorDropsView({
         })}
       </section>
 
-      <Dialog.Root open={Boolean(dialogMode)} onOpenChange={(open) => !open && !saving && setDialogMode(null)}>
+      <Dialog.Root open={Boolean(dialogMode)} onOpenChange={(open) => !open && setDialogMode(null)}>
         <Dialog.Portal>
           <Dialog.Overlay className={styles.menuDialogBackdrop} />
           {dialogMode ? (
@@ -499,7 +420,7 @@ export function VendorDropsView({
                             value={offer.id}
                             defaultChecked={
                               dialogMode.kind === "edit"
-                                ? dialogMode.drop.items.some((item) => item.dishId === dish.id)
+                                ? dialogMode.drop.items.some((item) => item.offerId === offer.id)
                                 : true
                             }
                           />
@@ -528,15 +449,15 @@ export function VendorDropsView({
                   </div>
                 ) : null}
 
-                {!httpMode ? <label className={styles.dropCheckItem}>
+                <label className={styles.dropCheckItem}>
                   <input type="checkbox" name="recurring" checked={repeatWeekly} onChange={(event) => setRepeatWeekly(event.target.checked)} />
                   <span>Repeat weekly</span>
-                </label> : <p className={styles.repeatHelp}>Create each dated batch separately for review before publishing.</p>}
+                </label>
                 {repeatWeekly ? <p className={styles.repeatHelp}>Creates a separate dated preview batch each week using this schedule. You can review each batch before it is available to customers.</p> : null}
 
                 <footer className={styles.dropDialogFooter}>
-                  <Button type="submit" block disabled={saving} aria-label={httpMode ? "Save pre-order batch" : "Publish drop preview"}>
-                    {saving ? "Saving…" : dialogMode.kind === "create" ? httpMode ? "Create pre-order batch" : "Publish drop preview" : "Save pre-order batch"}
+                  <Button type="submit" block aria-label="Publish drop preview">
+                    {dialogMode.kind === "create" ? "Publish drop preview" : "Save pre-order batch"}
                   </Button>
                 </footer>
               </form>

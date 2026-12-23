@@ -8,15 +8,18 @@ import { Status } from "@/components/ui/status";
 import { ResultRow } from "./result-row";
 import styles from "./discovery.module.css";
 import { useCustomerActivity } from "@/lib/customer-activity-context";
+import { formatRating } from "@/lib/format-or-na";
+import { SocialErrorNotice } from "@/features/saved/social-error-notice";
 
 export function FollowingContent({
   allVendors,
 }: Readonly<{
   allVendors: readonly Vendor[];
 }>) {
-  const { toggleFollowVendor, isVendorFollowed } = useCustomerActivity();
+  const { toggleFollowVendor, isVendorFollowed, socialReady } = useCustomerActivity();
 
-  const followedVendors = allVendors.filter((v) => isVendorFollowed(v.id));
+  // HTTP mode: the server list is the truth until the API state has loaded, then unfollows apply.
+  const followedVendors = allVendors.filter((v) => !socialReady || isVendorFollowed(v.id));
 
   if (followedVendors.length === 0) {
     return (
@@ -34,6 +37,7 @@ export function FollowingContent({
 
   return (
     <div className={styles.resultList}>
+      <SocialErrorNotice />
       {followedVendors.map((vendor) => (
         <div key={vendor.id} style={{ display: "grid", gridTemplateColumns: "1fr auto", alignItems: "center", gap: 12 }}>
           <ResultRow
@@ -41,7 +45,7 @@ export function FollowingContent({
             imageUrl={vendor.avatarUrl}
             imageAlt={vendor.name}
             title={vendor.name}
-            description={`${vendor.publicArea} · ${vendor.acceptsOrders ? "Available now" : "Paused"} · ${vendor.rating}`}
+            description={`${vendor.publicArea} · ${vendor.acceptsOrders ? "Available now" : "Paused"} · ${formatRating(vendor.rating)}`}
             meta={
               <Status tone={vendor.acceptsOrders ? "success" : "neutral"}>
                 {vendor.acceptsOrders ? "New menu today" : "Orders paused"}

@@ -1,9 +1,8 @@
 "use client";
 
+import type { PlatformStatus } from "@mealhrs/contracts";
 import {
   asAreaId,
-  formatMoney,
-  ngn,
   type AdminAnalyticsPreview,
   type AdminAuditEntry,
   type AdminDeliveryZone,
@@ -11,25 +10,16 @@ import {
   type AdminPlatformSettings,
   type AdminRoleRecord,
 } from "@mealhrs/domain";
-import {
-  Check,
-  CheckCircle2,
-  Download,
-  Flame,
-  Globe,
-  Landmark,
-  MapPin,
-  Plus,
-  RefreshCw,
-  Search,
-  ShieldCheck,
-  UserPlus,
-  X,
-} from "lucide-react";
+import { Check, Download, Flame, Globe, Landmark, MapPin, Plus, Search, UserPlus, X } from "lucide-react";
 import { cloneElement, isValidElement, useId, useMemo, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { Notice } from "@/components/ui/notice";
 import { Status } from "@/components/ui/status";
 import { useAdminActivity, type AdminRoleType } from "@/lib/admin-activity-context";
+import type { ActionResult } from "../actions";
+import { AdminDialog } from "../admin-dialog";
+import { NOT_AVAILABLE, formatCountOrNA, formatMoneyOrNA } from "@/lib/format-or-na";
+import { maskAccountNumber } from "../admin-format";
 import styles from "./admin-governance.module.css";
 
 /* -------------------------------------------------------------------------- */
@@ -91,7 +81,7 @@ export function AdminDeliveryView({ zones: initialZones }: Readonly<{ zones: rea
     addDeliveryZone(newZone);
     setNewHubName("");
     setShowAddModal(false);
-    setFeedback(`New regional hub "${newZone.name}" in ${newZone.state} has been added to the directory.`);
+    setFeedback(`Hub "${newZone.name}" (${newZone.state}) updated locally (preview) — not saved.`);
   };
 
   return (
@@ -182,6 +172,7 @@ export function AdminDeliveryView({ zones: initialZones }: Readonly<{ zones: rea
             <Search size={15} color="var(--color-muted)" />
             <input
               type="search"
+              aria-label="Filter hubs"
               placeholder="Filter by hub name or state..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -227,7 +218,7 @@ export function AdminDeliveryView({ zones: initialZones }: Readonly<{ zones: rea
                   aria-pressed={item.enabled}
                   onClick={() => {
                     toggleDeliveryZone(item.areaId);
-                    setFeedback(`${item.name} directory availability updated.`);
+                    setFeedback(`${item.name} availability updated locally (preview) — not saved.`);
                   }}
                 >
                   <i />
@@ -240,7 +231,7 @@ export function AdminDeliveryView({ zones: initialZones }: Readonly<{ zones: rea
 
       {/* Add City / State Hub Modal */}
       {showAddModal ? (
-        <Modal title="Add Regional Hub to Directory" onClose={() => setShowAddModal(false)}>
+        <AdminDialog open title="Add Regional Hub to Directory" onClose={() => setShowAddModal(false)}>
           <form onSubmit={handleAddHub} style={{ display: "grid", gap: 14 }}>
             <Field label="State / Federal Territory">
               <select
@@ -297,10 +288,10 @@ export function AdminDeliveryView({ zones: initialZones }: Readonly<{ zones: rea
               <Button type="button" variant="secondary" onClick={() => setShowAddModal(false)}>
                 Cancel
               </Button>
-              <Button type="submit">Save hub to directory</Button>
+              <Button type="submit">Add hub (preview)</Button>
             </div>
           </form>
-        </Modal>
+        </AdminDialog>
       ) : null}
 
       {feedback ? <p className={styles.feedback} role="status">{feedback}</p> : null}
@@ -313,172 +304,75 @@ export function AdminDeliveryView({ zones: initialZones }: Readonly<{ zones: rea
 /* -------------------------------------------------------------------------- */
 
 export function AdminFinanceView({ finance }: Readonly<{ finance: AdminFinancePreview }>) {
-  const {
-    vendorPayouts,
-    processPayoutBatch,
-    payoutBatchStatus,
-    commissionRatePercent,
-    setCommissionRatePercent,
-  } = useAdminActivity();
-
-  const [feedback, setFeedback] = useState("");
-
-  const activePayouts = useMemo(
-    () => (vendorPayouts.length > 0 ? vendorPayouts : (finance.vendorPayouts ?? [])),
-    [vendorPayouts, finance.vendorPayouts],
-  );
-
-  const totalGross = useMemo(
-    () => activePayouts.reduce((acc, p) => acc + p.grossAmount.amount, 0),
-    [activePayouts],
-  );
-  const totalFees = useMemo(
-    () => activePayouts.reduce((acc, p) => acc + p.feeAmount.amount, 0),
-    [activePayouts],
-  );
-  const totalNet = useMemo(
-    () => activePayouts.reduce((acc, p) => acc + p.netPayout.amount, 0),
-    [activePayouts],
-  );
-
-  const exportCsv = () => {
-    const headers = ["Vendor Name", "Orders Count", "Gross GMV (NGN)", "Platform Fee (NGN)", "Net Payout (NGN)", "Bank Name", "NUBAN Account", "Status"];
-    const rows = activePayouts.map((p) => [
-      `"${p.vendorName}"`,
-      p.orderCount,
-      p.grossAmount.amount,
-      p.feeAmount.amount,
-      p.netPayout.amount,
-      `"${p.bankName}"`,
-      `"${p.accountNumber}"`,
-      p.status,
-    ]);
-    const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map((e) => e.join(","))].join("\n");
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `MealHrs_Payout_Reconciliation_${Date.now()}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setFeedback("Exported payout ledger reconciliation to CSV.");
-  };
+  const payouts = finance.vendorPayouts ?? [];
 
   return (
     <Page
-      title="Platform finance & settlements"
+      title="Platform finance"
       eyebrow="Commercial ledger"
-      description="Inspect gross marketplace volumes, automated commission deductions, and execute weekly Paystack NUBAN transfers."
+      description="Order value and fees computed by MealHrs. Payouts are switched off pending a settlement decision."
     >
       <div className={styles.grid}>
-        <Metric label="Gross order value" value={formatMoney(ngn(totalGross || finance.grossOrderValue.amount))} hint={finance.periodLabel} />
-        <Metric label="Platform commission" value={formatMoney(ngn(totalFees || finance.platformRevenue.amount))} hint={`${commissionRatePercent}% platform rate`} />
-        <Metric label="Pending vendor payouts" value={formatMoney(ngn(totalNet || finance.pendingSettlementPreview.amount))} hint="Net transferable NUBAN" />
+        <Metric label="Gross order value" value={formatMoneyOrNA(finance.grossOrderValue)} hint={finance.periodLabel} />
+        <Metric label="Platform revenue" value={formatMoneyOrNA(finance.platformRevenue)} hint={finance.commissionRatePercent == null ? NOT_AVAILABLE : `${finance.commissionRatePercent}% platform rate`} />
+        <Metric label="Refund exposure" value={formatMoneyOrNA(finance.refundExposure)} hint="Refunds requested, not yet processed" />
       </div>
 
-      {/* Payout Ledger Section */}
       <section className={`card ${styles.section}`}>
         <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 16 }}>
           <div>
-            <h2>Weekly Vendor Payout Ledger</h2>
+            <h2>Vendor balances (preview)</h2>
             <p style={{ margin: 0, fontSize: "0.74rem", color: "var(--color-muted)" }}>
-              Direct bank disbursements to verified Nigerian commercial bank accounts.
+              Payouts are not available yet: no settlement, refund, or payout transfer is connected from this page. Payouts are switched off pending a settlement decision.
             </p>
           </div>
-
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <Button size="sm" variant="secondary" onClick={exportCsv}>
-              <Download size={15} />
-              Export CSV
-            </Button>
-
-            <Button
-              size="sm"
-              disabled={payoutBatchStatus === "processing" || payoutBatchStatus === "settled"}
-              onClick={() => {
-                processPayoutBatch();
-                setFeedback("Dispatched simulated Paystack NUBAN transfers to all pending kitchens.");
-              }}
-            >
-              {payoutBatchStatus === "processing" ? (
-                <>
-                  <RefreshCw size={15} className="spin" />
-                  Processing Paystack transfers...
-                </>
-              ) : payoutBatchStatus === "settled" ? (
-                <>
-                  <CheckCircle2 size={15} />
-                  All batches settled
-                </>
-              ) : (
-                <>
-                  <Landmark size={15} />
-                  Disburse payout batch
-                </>
-              )}
-            </Button>
-          </div>
+          <Button size="sm" disabled title="Not available yet">
+            <Landmark size={15} />
+            Payout batch: not available yet
+          </Button>
         </div>
 
-        {/* Ledger Table */}
-        <div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.75rem", textAlign: "left" }}>
-            <thead>
-              <tr style={{ borderBottom: "1px solid var(--color-line)", color: "var(--color-muted)" }}>
-                <th style={{ padding: "8px 10px" }}>Kitchen</th>
-                <th style={{ padding: "8px 10px" }}>Orders</th>
-                <th style={{ padding: "8px 10px" }}>Gross Sales</th>
-                <th style={{ padding: "8px 10px" }}>Commission ({commissionRatePercent}%)</th>
-                <th style={{ padding: "8px 10px" }}>Net Payable</th>
-                <th style={{ padding: "8px 10px" }}>NUBAN Account</th>
-                <th style={{ padding: "8px 10px" }}>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {activePayouts.map((p) => (
-                <tr key={p.vendorId} style={{ borderBottom: "1px solid var(--color-line)" }}>
-                  <td style={{ padding: "10px", fontWeight: 600 }}>{p.vendorName}</td>
-                  <td style={{ padding: "10px" }}>{p.orderCount}</td>
-                  <td style={{ padding: "10px" }}>{formatMoney(p.grossAmount)}</td>
-                  <td style={{ padding: "10px", color: "var(--color-muted)" }}>{formatMoney(p.feeAmount)}</td>
-                  <td style={{ padding: "10px", fontWeight: 600, color: "var(--color-green-700)" }}>{formatMoney(p.netPayout)}</td>
-                  <td style={{ padding: "10px" }}>
-                    <span>{p.bankName}</span>
-                    <small style={{ display: "block", color: "var(--color-muted)" }}>{p.accountNumber}</small>
-                  </td>
-                  <td style={{ padding: "10px" }}>
-                    <Status tone={p.status === "settled" ? "success" : "warning"}>{p.status}</Status>
-                  </td>
+        {payouts.length === 0 ? (
+          <p style={{ margin: 0, fontSize: "0.74rem", color: "var(--color-muted)" }}>No vendor balances yet.</p>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.75rem", textAlign: "left" }}>
+              <thead>
+                <tr style={{ borderBottom: "1px solid var(--color-line)", color: "var(--color-muted)" }}>
+                  <th style={{ padding: "8px 10px" }}>Kitchen</th>
+                  <th style={{ padding: "8px 10px" }}>Orders</th>
+                  <th style={{ padding: "8px 10px" }}>Gross sales</th>
+                  <th style={{ padding: "8px 10px" }}>Fees</th>
+                  <th style={{ padding: "8px 10px" }}>Net owed</th>
+                  <th style={{ padding: "8px 10px" }}>Bank account</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {payouts.map((p) => (
+                  <tr key={p.vendorId} style={{ borderBottom: "1px solid var(--color-line)" }}>
+                    <td style={{ padding: "10px", fontWeight: 600 }}>{p.vendorName}</td>
+                    <td style={{ padding: "10px" }}>{p.orderCount}</td>
+                    <td style={{ padding: "10px" }}>{formatMoneyOrNA(p.grossAmount)}</td>
+                    <td style={{ padding: "10px", color: "var(--color-muted)" }}>{formatMoneyOrNA(p.feeAmount)}</td>
+                    <td style={{ padding: "10px", fontWeight: 600 }}>{formatMoneyOrNA(p.netPayout)}</td>
+                    <td style={{ padding: "10px" }}>
+                      <span>{p.bankName}</span>
+                      <small style={{ display: "block", color: "var(--color-muted)" }}>{maskAccountNumber(p.accountNumber)}</small>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
-      {/* Commission Rate Configuration */}
       <section className={`card ${styles.section}`}>
-        <h2>Platform Commission Settings</h2>
-        <p style={{ margin: "0 0 14px", fontSize: "0.74rem", color: "var(--color-muted)" }}>
-          Adjust the standard platform take-rate percentage applied to immediate orders and pre-order batches.
+        <h2>Platform commission</h2>
+        <p style={{ margin: 0, fontSize: "0.74rem", color: "var(--color-muted)" }}>
+          Current rate: <strong>{finance.commissionRatePercent == null ? NOT_AVAILABLE : `${finance.commissionRatePercent}%`}</strong>. Changing the rate is not available yet.
         </p>
-
-        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-          <label style={{ fontSize: "0.78rem", fontWeight: 600 }}>Platform Take-Rate:</label>
-          <input
-            type="range"
-            min="5"
-            max="15"
-            step="1"
-            value={commissionRatePercent}
-            onChange={(e) => setCommissionRatePercent(Number(e.target.value))}
-            style={{ width: 180 }}
-          />
-          <strong style={{ fontSize: "1rem", color: "var(--color-green-700)" }}>{commissionRatePercent}%</strong>
-        </div>
       </section>
-
-      {feedback ? <p className={styles.feedback} role="status">{feedback}</p> : null}
     </Page>
   );
 }
@@ -488,128 +382,42 @@ export function AdminFinanceView({ finance }: Readonly<{ finance: AdminFinancePr
 /* -------------------------------------------------------------------------- */
 
 export function AdminAnalyticsView({ analytics }: Readonly<{ analytics: AdminAnalyticsPreview }>) {
-  const { analyticsTimeRange, setAnalyticsTimeRange } = useAdminActivity();
-
-  const stats = useMemo(() => {
-    if (analyticsTimeRange === "today") {
-      return {
-        customers: 34,
-        vendors: 3,
-        orders: 19,
-        completion: 98,
-        prep: 21,
-        transit: 27,
-      };
-    }
-    if (analyticsTimeRange === "30d") {
-      return {
-        customers: 412,
-        vendors: 3,
-        orders: 382,
-        completion: 95,
-        prep: 25,
-        transit: 33,
-      };
-    }
-    return {
-      customers: analytics.activeCustomers,
-      vendors: analytics.activeVendors,
-      orders: analytics.completedOrders,
-      completion: analytics.completionRate,
-      prep: analytics.avgPrepMinutes ?? 23,
-      transit: analytics.avgTransitMinutes ?? 31,
-    };
-  }, [analyticsTimeRange, analytics]);
-
-  const bars = [
-    { label: "Mon", value: 46 },
-    { label: "Tue", value: 58 },
-    { label: "Wed", value: 62 },
-    { label: "Thu", value: 74 },
-    { label: "Fri", value: 91 },
-    { label: "Sat", value: 100 },
-    { label: "Sun", value: 82 },
-  ];
-
+  const topDishes = analytics.topDishes ?? [];
   return (
     <Page
       title="Platform analytics & insights"
       eyebrow="Performance metrics"
-      description="Track platform velocity, order completion punctuality, transit times, and best-selling culinary categories across Lagos."
+      description={`Figures computed from MealHrs orders for ${analytics.periodLabel}. Metrics MealHrs cannot compute yet show as not available.`}
     >
-      {/* Time Range Filter Bar */}
-      <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
-        {[
-          { id: "today", label: "Today" },
-          { id: "7d", label: "Last 7 Days" },
-          { id: "30d", label: "Last 30 Days" },
-        ].map((t) => (
-          <Button
-            key={t.id}
-            size="sm"
-            variant={analyticsTimeRange === t.id ? "primary" : "secondary"}
-            onClick={() => setAnalyticsTimeRange(t.id as typeof analyticsTimeRange)}
-          >
-            {t.label}
-          </Button>
-        ))}
-      </div>
-
       <div className={styles.grid}>
-        <Metric label="Active customers" value={String(stats.customers)} hint={analyticsTimeRange.toUpperCase()} />
-        <Metric label="Active kitchens" value={String(stats.vendors)} hint="Verified storefronts" />
-        <Metric label="Completed orders" value={String(stats.orders)} hint={`${stats.completion}% fulfillment rate`} />
+        <Metric label="Active customers" value={formatCountOrNA(analytics.activeCustomers)} hint={analytics.periodLabel} />
+        <Metric label="Active kitchens" value={formatCountOrNA(analytics.activeVendors)} hint="Approved storefronts" />
+        <Metric label="Completed orders" value={formatCountOrNA(analytics.completedOrders)} hint={`${formatCountOrNA(analytics.completionRate, "%")} completion rate`} />
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
-        <article className={`card ${styles.metric}`}>
-          <span>Average Kitchen Prep Time</span>
-          <strong>{stats.prep} minutes</strong>
-          <small>Target: Under 25 minutes</small>
-        </article>
-        <article className={`card ${styles.metric}`}>
-          <span>Average Courier Transit</span>
-          <strong>{stats.transit} minutes</strong>
-          <small>Lagos Mainland average</small>
-        </article>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 }}>
+        <Metric label="Average Kitchen Prep Time" value={formatCountOrNA(analytics.avgPrepMinutes, " minutes")} hint="From order confirmation to ready" />
+        <Metric label="Average delivery time" value={formatCountOrNA(analytics.avgTransitMinutes, " minutes")} hint="Vendor-arranged delivery" />
       </div>
 
-      <div className={styles.analytics}>
-        <section className={`card ${styles.section}`}>
-          <h2>Order rhythm</h2>
-          <p>Relative completion activity across the days of the week.</p>
-          <div className={styles.bars}>
-            {bars.map((bar) => (
-              <div className={styles.barRow} key={bar.label}>
-                <span>{bar.label}</span>
-                <div>
-                  <i style={{ width: `${bar.value}%` }} />
-                </div>
-                <strong>{bar.value}</strong>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <section className={`card ${styles.section}`}>
-          <h2>Top Selling Dishes</h2>
+      <section className={`card ${styles.section}`}>
+        <h2>Top Selling Dishes</h2>
+        {topDishes.length === 0 ? (
+          <p>{NOT_AVAILABLE}</p>
+        ) : (
           <div style={{ display: "grid", gap: 10, marginTop: 12 }}>
-            {(analytics.topDishes ?? [
-              { name: "Jollof Rice & Chicken", vendorName: "Amaka's Kitchen", ordersCount: 54, grossSales: ngn(237600) },
-              { name: "Egusi Soup & Pounded Yam", vendorName: "Mama K's Soups", ordersCount: 38, grossSales: ngn(209000) },
-              { name: "Slow-fermented Bread", vendorName: "Butter & Crumb", ordersCount: 19, grossSales: ngn(47500) },
-            ]).map((dish, i) => (
-              <div key={dish.name} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 10px", background: "#f8f9fa", borderRadius: 8, fontSize: "0.74rem" }}>
+            {topDishes.map((dish, i) => (
+              <div key={`${dish.vendorName}-${dish.name}`} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 10px", background: "#f8f9fa", borderRadius: 8, fontSize: "0.74rem" }}>
                 <div>
                   <strong>#{i + 1} {dish.name}</strong>
                   <span style={{ display: "block", color: "var(--color-muted)", fontSize: "0.68rem" }}>{dish.vendorName} · {dish.ordersCount} orders</span>
                 </div>
-                <strong style={{ color: "var(--color-green-700)" }}>{formatMoney(dish.grossSales)}</strong>
+                <strong style={{ color: "var(--color-green-700)" }}>{formatMoneyOrNA(dish.grossSales)}</strong>
               </div>
             ))}
           </div>
-        </section>
-      </div>
+        )}
+      </section>
     </Page>
   );
 }
@@ -639,7 +447,7 @@ export function AdminRolesView({ roles: initialRoles }: Readonly<{ roles: readon
     setInviteName("");
     setInviteEmail("");
     setShowInviteModal(false);
-    setFeedback(`Sent invitation to ${inviteName.trim()} as ${inviteRole}.`);
+    setFeedback(`Invitation for ${inviteName.trim()} updated locally (preview) — not saved and no email was sent.`);
   };
 
   return (
@@ -673,7 +481,7 @@ export function AdminRolesView({ roles: initialRoles }: Readonly<{ roles: readon
                   variant="secondary"
                   onClick={() => {
                     toggleStaffStatus(role.id);
-                    setFeedback(`${role.name}'s status toggled.`);
+                    setFeedback(`${role.name}'s status updated locally (preview) — not saved.`);
                   }}
                 >
                   {role.status === "active" ? "Deactivate" : "Activate"}
@@ -687,6 +495,9 @@ export function AdminRolesView({ roles: initialRoles }: Readonly<{ roles: readon
       {/* Permissions Matrix */}
       <section className={`card ${styles.section}`}>
         <h2>Granular RBAC Permissions Matrix</h2>
+        <p style={{ margin: 0, fontSize: "0.72rem", color: "var(--color-muted)" }}>
+          Planned staff tiers. Today the server checks a single admin role; these tiers are not enforced yet.
+        </p>
         <div style={{ overflowX: "auto", marginTop: 12 }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.74rem", textAlign: "left" }}>
             <thead>
@@ -703,7 +514,7 @@ export function AdminRolesView({ roles: initialRoles }: Readonly<{ roles: readon
                 { cap: "Approve / Pause Kitchen Storefronts", sa: true, op: true, su: false, fi: false },
                 { cap: "Reassign Riders & Extend Prep Buffers", sa: true, op: true, su: true, fi: false },
                 { cap: "Dispute Refunds & Vouchers", sa: true, op: false, su: true, fi: false },
-                { cap: "Disburse Weekly Payout Batches", sa: true, op: false, su: false, fi: true },
+                { cap: "Payout batches (not available yet)", sa: false, op: false, su: false, fi: false },
                 { cap: "Emergency Ordering Kill-Switch", sa: true, op: true, su: false, fi: false },
                 { cap: "Invite & Manage Staff Accounts", sa: true, op: false, su: false, fi: false },
               ].map((row) => (
@@ -722,7 +533,7 @@ export function AdminRolesView({ roles: initialRoles }: Readonly<{ roles: readon
 
       {/* Invite Modal */}
       {showInviteModal ? (
-        <Modal title="Invite Admin Team Member" onClose={() => setShowInviteModal(false)}>
+        <AdminDialog open title="Invite Admin Team Member" onClose={() => setShowInviteModal(false)}>
           <form onSubmit={handleInvite} style={{ display: "grid", gap: 14 }}>
             <Field label="Full Name">
               <input
@@ -766,10 +577,10 @@ export function AdminRolesView({ roles: initialRoles }: Readonly<{ roles: readon
               <Button type="button" variant="secondary" onClick={() => setShowInviteModal(false)}>
                 Cancel
               </Button>
-              <Button type="submit">Send invitation</Button>
+              <Button type="submit">Add invite (preview)</Button>
             </div>
           </form>
-        </Modal>
+        </AdminDialog>
       ) : null}
 
       {feedback ? <p className={styles.feedback} role="status">{feedback}</p> : null}
@@ -820,15 +631,16 @@ export function AdminAuditView({ entries: initialEntries }: Readonly<{ entries: 
 
   return (
     <Page
-      title="Immutable audit trail"
+      title="Audit trail"
       eyebrow="Security & trace"
-      description="Real-time chronological log of all administrator decisions, compliance approvals, rider dispatches, refunds, and configuration mutations."
+      description="Entries from MealHrs plus actions taken in this tab. Entries marked preview happened only in this browser tab and were not saved."
     >
       <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 12, marginBottom: 12 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", background: "#fff", border: "1px solid var(--color-line)", borderRadius: 10, width: "min(320px, 100%)" }}>
           <Search size={15} color="var(--color-muted)" />
           <input
             type="search"
+            aria-label="Search audit entries"
             placeholder="Search action, actor, or order ID..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -838,6 +650,7 @@ export function AdminAuditView({ entries: initialEntries }: Readonly<{ entries: 
 
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <select
+            aria-label="Filter audit entries by category"
             value={filterCategory}
             onChange={(e) => setFilterCategory(e.target.value)}
             style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid var(--color-line)", fontSize: "0.75rem", background: "#fff" }}
@@ -847,8 +660,8 @@ export function AdminAuditView({ entries: initialEntries }: Readonly<{ entries: 
             <option value="order">Order Intervention</option>
             <option value="dispute">Disputes & Refunds</option>
             <option value="delivery">Delivery & Surge</option>
-            <option value="finance">Finance Payouts</option>
-            <option value="settings">Settings & Kill-Switch</option>
+            <option value="finance">Finance</option>
+            <option value="settings">Settings & checkout freeze</option>
             <option value="security">Security & Roles</option>
           </select>
 
@@ -869,6 +682,7 @@ export function AdminAuditView({ entries: initialEntries }: Readonly<{ entries: 
                 <span className={styles.auditDot} aria-hidden="true" />
                 <div>
                   <strong>{entry.action}</strong>
+                  {entry.preview ? <span className={styles.pill} style={{ marginLeft: 6 }}>Preview — not saved</span> : null}
                   <p>
                     {entry.actor} · <strong>Target: {entry.target}</strong>
                   </p>
@@ -889,14 +703,19 @@ export function AdminAuditView({ entries: initialEntries }: Readonly<{ entries: 
 /* 13. SETTINGS & EMERGENCY KILL-SWITCH VIEW                                  */
 /* -------------------------------------------------------------------------- */
 
-export function AdminSettingsView({ settings }: Readonly<{ settings: AdminPlatformSettings }>) {
+export type SetFreezeAction = (input: Readonly<{ enabled: boolean; reason: string }>) => Promise<ActionResult<PlatformStatus>>;
+
+export function AdminSettingsView({
+  settings,
+  onSetFreeze,
+}: Readonly<{ settings: AdminPlatformSettings; onSetFreeze: SetFreezeAction }>) {
   const {
     maintenanceBannerEnabled,
     toggleMaintenanceBanner,
     emergencyKillSwitchEnabled,
-    toggleEmergencyKillSwitch,
     emergencyNotice,
-    setEmergencyNotice,
+    platformStatus,
+    applyPlatformStatus,
     supportEmail,
     setSupportEmail,
     serviceFeeLabel,
@@ -906,16 +725,35 @@ export function AdminSettingsView({ settings }: Readonly<{ settings: AdminPlatfo
   } = useAdminActivity();
 
   const [saved, setSaved] = useState(false);
-  const effectiveSupportEmail = supportEmail || settings.supportEmail;
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [freezeReason, setFreezeReason] = useState("");
+  const [freezeError, setFreezeError] = useState("");
+  const [freezeMessage, setFreezeMessage] = useState("");
+  const [pending, setPending] = useState(false);
+  const effectiveSupportEmail = supportEmail || (settings.supportEmail ?? "");
   const effectiveServiceLabel = serviceFeeLabel || settings.orderServiceFeeLabel;
+  const nextEnabled = !emergencyKillSwitchEnabled;
+
+  const submitFreeze = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (freezeReason.trim().length < 3) return setFreezeError("Add a reason of at least 3 characters.");
+    setPending(true);
+    const result = await onSetFreeze({ enabled: nextEnabled, reason: freezeReason.trim() });
+    setPending(false);
+    if (!result.ok) return setFreezeError(result.message);
+    applyPlatformStatus(result.data);
+    setFreezeMessage(result.data.checkoutFrozen ? "Checkout is now paused for all customers." : "Checkout is open again.");
+    setFreezeReason("");
+    setFreezeError("");
+    setConfirmOpen(false);
+  };
 
   return (
     <Page
       title="Platform settings & emergency controls"
       eyebrow="Platform parameters"
-      description="Manage marketplace maintenance notifications, customer support emails, service charge labels, and the Emergency Ordering Kill-Switch."
+      description="The checkout freeze is saved by MealHrs. The other settings on this page are local previews and are not saved."
     >
-      {/* EMERGENCY PLATFORM KILL-SWITCH CARD */}
       <section
         className="card"
         style={{
@@ -927,100 +765,89 @@ export function AdminSettingsView({ settings }: Readonly<{ settings: AdminPlatfo
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 14 }}>
           <div>
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-              <Flame size={18} color={emergencyKillSwitchEnabled ? "#b91c1c" : "var(--color-muted)"} />
+              <Flame size={18} color={emergencyKillSwitchEnabled ? "#b91c1c" : "var(--color-muted)"} aria-hidden="true" />
               <h2 style={{ margin: 0, fontSize: "1.05rem", color: emergencyKillSwitchEnabled ? "#991b1b" : "var(--color-ink)" }}>
-                Emergency Immediate Ordering Kill-Switch
+                Emergency checkout freeze
               </h2>
             </div>
             <p style={{ margin: 0, fontSize: "0.75rem", color: emergencyKillSwitchEnabled ? "#7f1d1d" : "var(--color-muted)", maxWidth: 580 }}>
-              Instantly halts all immediate customer orders platform-wide during severe Lagos flooding, courier grounding, or network collapse. Scheduled pre-orders (Meal Drops) remain open.
+              {platformStatus
+                ? emergencyKillSwitchEnabled
+                  ? `New checkouts are paused. Reason: ${emergencyNotice || "not given"}.`
+                  : "Checkout is open. Freezing stops all new checkouts until you lift it; confirmed orders are not affected."
+                : "We couldn't load the current checkout status. Refresh before changing it."}
             </p>
           </div>
 
-          <button
-            type="button"
-            className={styles.switch}
-            aria-label="Toggle Emergency Platform Kill-Switch"
-            aria-pressed={emergencyKillSwitchEnabled}
-            style={{ background: emergencyKillSwitchEnabled ? "#b91c1c" : "#dce2dc" }}
-            onClick={() => toggleEmergencyKillSwitch()}
+          <Button
+            size="sm"
+            variant={emergencyKillSwitchEnabled ? "secondary" : "danger"}
+            disabled={!platformStatus}
+            onClick={() => setConfirmOpen(true)}
           >
-            <i />
-          </button>
+            {emergencyKillSwitchEnabled ? "Lift checkout freeze…" : "Freeze checkout…"}
+          </Button>
         </div>
-
-        {emergencyKillSwitchEnabled ? (
-          <div style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid #fecaca" }}>
-            <label style={{ fontSize: "0.72rem", fontWeight: 600, color: "#991b1b", display: "block", marginBottom: 6 }}>
-              Live Emergency Banner Text Shown to Customers:
-            </label>
-            <input
-              type="text"
-              value={emergencyNotice}
-              onChange={(e) => setEmergencyNotice(e.target.value)}
-              style={{
-                width: "100%",
-                padding: "8px 12px",
-                borderRadius: 8,
-                border: "1px solid #fca5a5",
-                background: "#fff",
-                fontSize: "0.75rem",
-              }}
-            />
-          </div>
+        {freezeMessage ? (
+          <p className={styles.feedback} role="status" style={{ marginTop: 12 }}>{freezeMessage}</p>
         ) : null}
       </section>
 
-      {/* STANDARD PLATFORM SETTINGS */}
+      <AdminDialog
+        open={confirmOpen}
+        title={nextEnabled ? "Freeze checkout for everyone?" : "Lift the checkout freeze?"}
+        description={nextEnabled ? "Customers will not be able to place new orders until the freeze is lifted." : "Customers will be able to check out again."}
+        onClose={() => setConfirmOpen(false)}
+      >
+        <form onSubmit={submitFreeze} style={{ display: "grid", gap: 12 }} noValidate>
+          <Field label="Reason (recorded in the audit log)">
+            <textarea rows={3} maxLength={500} value={freezeReason} onChange={(event) => setFreezeReason(event.target.value)} />
+          </Field>
+          {freezeError ? <Notice tone="danger">{freezeError}</Notice> : null}
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <Button type="button" variant="secondary" onClick={() => setConfirmOpen(false)}>Cancel</Button>
+            <Button type="submit" variant={nextEnabled ? "danger" : "primary"} disabled={pending}>
+              {pending ? "Saving…" : nextEnabled ? "Freeze checkout" : "Lift freeze"}
+            </Button>
+          </div>
+        </form>
+      </AdminDialog>
+
       <section className={`card ${styles.section}`}>
-        <h2>Marketplace Parameters</h2>
+        <h2>Marketplace parameters (preview)</h2>
         <form
           className={styles.form}
           onSubmit={(event) => {
             event.preventDefault();
             setSaved(true);
-            setTimeout(() => setSaved(false), 3000);
           }}
         >
           <Toggle
-            label="Maintenance banner"
-            detail="Broadcasts an informational banner notice to all customers and vendors."
+            label="Maintenance banner (preview)"
+            detail="Shows a banner in this admin tab only. Customers and vendors do not see it yet."
             value={maintenanceBannerEnabled}
             onChange={(val) => toggleMaintenanceBanner(val)}
           />
 
-          <Field label="Customer support email">
-            <input
-              type="email"
-              value={effectiveSupportEmail}
-              onChange={(event) => setSupportEmail(event.target.value)}
-            />
+          <Field label="Support email">
+            <input type="email" value={effectiveSupportEmail} onChange={(event) => setSupportEmail(event.target.value)} />
           </Field>
 
-          <Field label="Customer service fee label">
-            <input
-              value={effectiveServiceLabel}
-              onChange={(event) => setServiceFeeLabel(event.target.value)}
-            />
+          <Field label="Customer service-fee label">
+            <input value={effectiveServiceLabel} onChange={(event) => setServiceFeeLabel(event.target.value)} />
           </Field>
 
           <Field label="Minimum checkout order value (NGN)">
-            <input
-              type="number"
-              value={minOrderValueNgn}
-              onChange={(event) => setMinOrderValueNgn(Number(event.target.value))}
-            />
+            <input type="number" value={minOrderValueNgn} onChange={(event) => setMinOrderValueNgn(Number(event.target.value))} />
           </Field>
 
           <div className={styles.formFoot}>
-            <Button type="submit">
-              <ShieldCheck size={16} />
-              Save settings
+            <Button type="submit" variant="secondary">
+              Apply preview
             </Button>
             {saved ? (
               <p className={styles.saved} role="status">
-                <Check size={14} />
-                Saved & updated platform configuration
+                Updated locally (preview) — not saved.
               </p>
             ) : null}
           </div>
@@ -1094,59 +921,6 @@ function Toggle({
       >
         <i />
       </button>
-    </div>
-  );
-}
-
-function Modal({
-  title,
-  children,
-  onClose,
-}: Readonly<{ title: string; children: React.ReactNode; onClose: () => void }>) {
-  return (
-    <div
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 100,
-        background: "rgba(18, 25, 20, 0.45)",
-        backdropFilter: "blur(4px)",
-        display: "grid",
-        placeItems: "center",
-        padding: 16,
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="modal-title"
-        style={{
-          width: "min(520px, 100%)",
-          maxHeight: "90vh",
-          overflowY: "auto",
-          background: "#fff",
-          borderRadius: 16,
-          padding: 24,
-          boxShadow: "0 20px 60px rgba(0, 0, 0, 0.15)",
-          border: "1px solid var(--color-line)",
-        }}
-      >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
-          <h2 id="modal-title" style={{ margin: 0, fontSize: "1.1rem" }}>{title}</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close dialog"
-            style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--color-muted)", padding: 4 }}
-          >
-            <X size={18} />
-          </button>
-        </div>
-        {children}
-      </div>
     </div>
   );
 }

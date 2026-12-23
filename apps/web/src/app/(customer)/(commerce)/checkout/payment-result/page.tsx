@@ -1,23 +1,19 @@
+import type { Metadata } from "next";
+import { paymentSimulatorEnabled } from "@/features/checkout/quote-input";
 import { PaymentResultView } from "@/features/payments/payment-result-view";
+import { requireRole } from "@/lib/session";
+
+export const metadata: Metadata = { title: "Payment" };
 
 export default async function PaymentResultPage({
   searchParams,
-}: Readonly<{
-  searchParams: Promise<{
-    demo?: string | undefined;
-    reference?: string | undefined;
-    trxref?: string | undefined;
-    orderId?: string | undefined;
-  }>;
-}>) {
-  const { demo, reference, trxref, orderId } = await searchParams;
-  const effectiveRef = reference || trxref || undefined;
-
+}: Readonly<{ searchParams: Promise<{ reference?: string; trxref?: string; simulated?: string }> }>) {
+  await requireRole("customer", "vendor", "admin");
+  const { reference, trxref, simulated } = await searchParams;
   return (
     <PaymentResultView
-      initialState={demo === "failed" ? "failed" : "pending"}
-      reference={effectiveRef}
-      orderId={orderId || undefined}
+      reference={reference || trxref || undefined}
+      simulatorControls={simulated === "1" && paymentSimulatorEnabled()}
     />
   );
 }

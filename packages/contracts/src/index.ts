@@ -2,8 +2,5 @@ export * from "./repositories";
 export * from "./result";
 export * from "./schemas";
 export * from "./mutations";
-export * from "./vendor-catalog";
-export * from "./vendor-drops";
-export * from "./vendor-posts";
-export * from "./vendor-fulfillment";
-export * from "./weekly-plans";
+export * from "./api";
+export * from "./read-schemas"; // EG-11 (web end-user agent)

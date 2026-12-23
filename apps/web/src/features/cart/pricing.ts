@@ -1,14 +1,9 @@
-import type { Cart } from "@mealhrs/domain";
+import type { StoredCart } from "./cart-store";
 
-export const SERVICE_FEE_NGN = 250;
-
-export function cartSubtotal(cart: Cart): number {
+/** Display-only food estimate for the cart page. Checkout shows the server quote instead. */
+export function cartSubtotal(cart: Pick<StoredCart, "items">): number {
   return cart.items.reduce((total, item) => {
     const options = item.selectedOptions.reduce((sum, option) => sum + option.priceDelta.amount, 0);
     return total + (item.unitPrice.amount + options) * item.quantity;
   }, 0);
-}
-
-export function cartTotal(cart: Cart, deliveryFee: number): number {
-  return cartSubtotal(cart) + deliveryFee + SERVICE_FEE_NGN;
 }

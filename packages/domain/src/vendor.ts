@@ -9,7 +9,8 @@ export type Vendor = Readonly<{
   publicArea: string;
   category: string;
   verified: boolean;
-  rating: number;
+  /** null = no ratings yet. */
+  rating: number | null;
   reviewCount: number;
   avatarUrl: string;
   coverUrl: string;

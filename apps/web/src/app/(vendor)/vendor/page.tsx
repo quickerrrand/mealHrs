@@ -1,8 +1,9 @@
+import { updateStorefrontAction } from "@/features/vendor/catalog-actions";
 import { VendorOverviewView } from "@/features/vendor/overview/overview-view";
-import { repositories } from "@/lib/repositories";
+import { loadVendorDashboard } from "@/features/vendor/vendor-data";
+import { usesHttpApi } from "@/lib/repositories";
 
 export default async function VendorOverviewPage() {
-  const result = await repositories.vendor.getDashboard();
-  if (!result.ok) return <div className="vendor-page"><h1>We couldn&apos;t load your workspace</h1><p>Please try again shortly.</p></div>;
-  return <VendorOverviewView snapshot={result.data}/>;
+  const data = await loadVendorDashboard();
+  return <VendorOverviewView snapshot={data} {...(usesHttpApi ? { onSetAcceptsOrders: updateStorefrontAction } : {})} />;
 }

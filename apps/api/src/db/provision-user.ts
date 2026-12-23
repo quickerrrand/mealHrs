@@ -1,75 +1,98 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { and, eq, isNull } from "drizzle-orm";
-import { hashPassword } from "../auth";
+import { and, eq, ne } from "drizzle-orm";
+import { z } from "zod";
+import { e164PhoneSchema } from "@mealhrs/contracts";
+import { env } from "../env";
 import { getDb, usersTable, vendorsTable } from "./index";
 
-// Run only from a trusted operator shell with an explicitly selected database.
-// Example (PowerShell):
-// $env:DATABASE_URL='<database URL>'; $env:PROVISION_ROLE='vendor';
-// $env:PROVISION_VENDOR_ID='<existing vendor ID>'; $env:PROVISION_EMAIL='<email>';
-// $env:PROVISION_NAME='<name>'; $env:PROVISION_PASSWORD='<password>';
-// pnpm --filter @mealhrs/api provision:user
+/*
+ * Operator CLI: give a phone number (E.164) the admin role, or link it to an existing kitchen as its
+ * vendor owner. The person then signs in with a phone OTP as usual; no password exists.
+ *
+ *   PROVISION_ROLE=vendor PROVISION_PHONE=+2348012345678 PROVISION_NAME="Amaka Eze" \
+ *   PROVISION_VENDOR_ID=vendor-amaka pnpm --filter @mealhrs/api provision-user
+ *
+ * Refuses when NODE_ENV=production unless `--allow-production` is passed.
+ * Admins can also come from ADMIN_PHONES; kitchens normally come from an approved application.
+ */
 
-async function readPassword(): Promise<string> {
-  if (process.env.PROVISION_PASSWORD !== undefined) return process.env.PROVISION_PASSWORD;
-  if (process.stdin.isTTY) throw new Error("Set PROVISION_PASSWORD or pipe a password through stdin.");
-  let input = "";
-  for await (const chunk of process.stdin) {
-    input += String(chunk);
-    if (input.length > 258) throw new Error("Password input is too long.");
+export const provisionInputSchema = z
+  .object({
+    role: z.enum(["vendor", "admin"]),
+    phone: e164PhoneSchema,
+    name: z.string().trim().min(1).max(120),
+    vendorId: z.string().trim().min(1).max(128).optional(),
+  })
+  .refine((input) => (input.role === "vendor") === Boolean(input.vendorId), {
+    message: "PROVISION_VENDOR_ID is required for vendors and not allowed for admins.",
+    path: ["vendorId"],
+  });
+export type ProvisionInput = z.infer<typeof provisionInputSchema>;
+
+/** Expected refusals; their message is safe to print. */
+export class ProvisionError extends Error {}
+
+export async function provisionUser(input: ProvisionInput): Promise<{ id: string; created: boolean }> {
+  const db = getDb();
+  const vendorId = input.role === "vendor" ? (input.vendorId ?? null) : null;
+  if (vendorId) {
+    const [vendor]: { id: string }[] = await db.select({ id: vendorsTable.id }).from(vendorsTable).where(eq(vendorsTable.id, vendorId)).limit(1);
+    if (!vendor) throw new ProvisionError("Vendor ID does not exist.");
+    const [owner]: { id: string }[] = await db
+      .select({ id: usersTable.id })
+      .from(usersTable)
+      .where(and(eq(usersTable.vendorId, vendorId), ne(usersTable.phone, input.phone)))
+      .limit(1);
+    if (owner) throw new ProvisionError("That kitchen is already linked to a different account.");
   }
-  return input.replace(/\r?\n$/, "");
+
+  const [existing]: (typeof usersTable.$inferSelect)[] = await db.select().from(usersTable).where(eq(usersTable.phone, input.phone)).limit(1);
+  if (!existing) {
+    const id = crypto.randomUUID();
+    await db.insert(usersTable).values({ id, name: input.name, phone: input.phone, role: input.role, status: "active", vendorId });
+    return { id, created: true };
+  }
+  if (existing.status !== "active") throw new ProvisionError("Cannot provision a restricted account.");
+  // Only customers are promoted; switching between admin and vendor is a deliberate manual change.
+  if (existing.role !== "customer" && existing.role !== input.role) throw new ProvisionError(`That phone already belongs to a ${existing.role} account.`);
+  if (existing.role === "vendor" && existing.vendorId && existing.vendorId !== vendorId) throw new ProvisionError("That phone already operates a different kitchen.");
+  await db.update(usersTable).set({ name: input.name, role: input.role, vendorId }).where(eq(usersTable.id, existing.id));
+  return { id: existing.id, created: false };
 }
 
-export async function provisionUser() {
-  if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required for provisioning.");
-  const role = process.env.PROVISION_ROLE;
-  if (role !== "vendor" && role !== "admin") throw new Error("PROVISION_ROLE must be vendor or admin.");
-  const name = process.env.PROVISION_NAME?.trim() ?? "";
-  const email = process.env.PROVISION_EMAIL?.trim().toLowerCase() ?? "";
-  const vendorId = process.env.PROVISION_VENDOR_ID?.trim() ?? "";
-  if (!name || name.length > 120) throw new Error("PROVISION_NAME must be 1 to 120 characters.");
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) throw new Error("PROVISION_EMAIL must be a valid email address.");
-  if (role === "vendor" && (!vendorId || vendorId.length > 128)) throw new Error("PROVISION_VENDOR_ID must identify an existing vendor.");
-  if (role === "admin" && vendorId) throw new Error("PROVISION_VENDOR_ID applies only to vendors.");
-  const password = await readPassword();
-  if (password.length < 12 || password.length > 256) throw new Error("Password must be 12 to 256 characters.");
-
-  const db = getDb();
-  if (role === "vendor") {
-    const vendor = (await db.select({ id: vendorsTable.id }).from(vendorsTable).where(eq(vendorsTable.id, vendorId)))[0];
-    if (!vendor) throw new Error("Vendor ID does not exist.");
+export function readProvisionInput(source: NodeJS.ProcessEnv): ProvisionInput {
+  const parsed = provisionInputSchema.safeParse({
+    role: source.PROVISION_ROLE,
+    phone: source.PROVISION_PHONE,
+    name: source.PROVISION_NAME,
+    vendorId: source.PROVISION_VENDOR_ID || undefined,
+  });
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new ProvisionError(`${issue?.path.join(".") || "input"}: ${issue?.message ?? "invalid"}`);
   }
-  const byEmail = (await db.select().from(usersTable).where(eq(usersTable.email, email)))[0];
-  const byId = role === "vendor" ? (await db.select().from(usersTable).where(eq(usersTable.id, vendorId)))[0] : undefined;
-  if (byEmail && (byEmail.role !== role || (role === "vendor" && byEmail.id !== vendorId))) throw new Error("Email belongs to a different account or role.");
-  if (byId && byId.role !== "vendor") throw new Error("Vendor ID belongs to a different role.");
-  if (byId && byEmail && byId.id !== byEmail.id) throw new Error("Vendor ID and email belong to different accounts.");
-  const existing = byId ?? byEmail;
-  if (existing?.status !== undefined && existing.status !== "active") throw new Error("Cannot provision a restricted account.");
-  if (existing?.passwordHash && process.env.PROVISION_REPLACE !== "1") throw new Error("Account already has a password. Set PROVISION_REPLACE=1 to rotate it.");
-  const passwordHash = await hashPassword(password);
+  return parsed.data;
+}
 
-  if (existing) {
-    const condition = existing.passwordHash ? eq(usersTable.passwordHash, existing.passwordHash) : isNull(usersTable.passwordHash);
-    const updated = await db.update(usersTable).set({ name, email, passwordHash }).where(and(eq(usersTable.id, existing.id), eq(usersTable.role, role), eq(usersTable.status, "active"), condition)).returning({ id: usersTable.id });
-    if (!updated.length) throw new Error("Account changed during provisioning; retry after inspection.");
-    console.log(`Provisioned ${role} account ${updated[0].id}.`);
-    return;
+export function assertProvisionAllowed(nodeEnv: string, argv: readonly string[]): void {
+  if (nodeEnv === "production" && !argv.includes("--allow-production")) {
+    throw new ProvisionError("Refusing to provision in production. Pass --allow-production if you really mean it.");
   }
-
-  const id = role === "vendor" ? vendorId : crypto.randomUUID();
-  await db.insert(usersTable).values({ id, name, email, passwordHash, role, status: "active" });
-  console.log(`Provisioned ${role} account ${id}.`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  provisionUser().catch((cause: unknown) => {
-    const message = cause instanceof Error ? cause.message : "";
-    const expected = /^(DATABASE_URL is required|PROVISION_ROLE must|PROVISION_NAME must|PROVISION_EMAIL must|PROVISION_VENDOR_ID must|PROVISION_VENDOR_ID applies|Set PROVISION_PASSWORD|Password input is too long|Password must|Vendor ID does not exist|Email belongs|Vendor ID belongs|Vendor ID and email belong|Cannot provision a restricted account|Account already has a password|Account changed during provisioning)/.test(message);
-    console.error(expected ? message : "Provisioning failed. Inspect the database connection and account constraints.");
-    process.exitCode = 1;
-  });
+  (async () => {
+    assertProvisionAllowed(env.NODE_ENV, process.argv);
+    const input = readProvisionInput(process.env);
+    const result = await provisionUser(input);
+    // No phone or name in the output (no PII in logs).
+    console.log(`${result.created ? "Created" : "Updated"} ${input.role} account ${result.id}.`);
+  })()
+    .then(() => process.exit(0))
+    .catch((cause: unknown) => {
+      console.error(cause instanceof ProvisionError ? cause.message : "Provisioning failed. Check the database connection and account constraints.");
+      process.exit(1);
+    });
 }

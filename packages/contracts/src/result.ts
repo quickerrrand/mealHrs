@@ -1,7 +1,12 @@
+import type { ApiErrorCode, Issue } from "./api";
+
 export type RepositoryError = Readonly<{
-  code: "not_found" | "invalid" | "unauthorized" | "unavailable" | "conflict" | "network" | "unknown";
+  code: "not_found" | "invalid" | "unavailable" | "conflict" | "network" | "unknown";
   message: string;
   retryable: boolean;
+  /** The API's error code when the failure came from an `ApiError` body. */
+  apiCode?: ApiErrorCode;
+  issues?: readonly Issue[];
 }>;
 
 export type Result<T> =
