@@ -5,6 +5,7 @@ import { vendorDashboard } from "./vendor-dashboard";
 import { adminDashboard } from "./admin-dashboard";
 import { operatorAdminMocks, operatorVendorMocks } from "./operator";
 import { customerMocks } from "./customer"; // Phase 4 customer (web end-user agent)
+import { postMocks, weeklyPlanMocks } from "./content";
 
 const notFound = (label: string) => fail({ code: "not_found", message: `${label} was not found.`, retryable: false });
 
@@ -310,4 +311,6 @@ export const mockRepositories: AppRepositories = {
     ...operatorAdminMocks, // Phase 4 operator (web operator agent)
   },
   customer: customerMocks, // Phase 4 customer (web end-user agent)
+  weeklyPlans: weeklyPlanMocks,
+  posts: postMocks,
 };

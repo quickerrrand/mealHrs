@@ -8,6 +8,8 @@ import type {
   AccountRepository,
   VendorRepository,
   AdminRepository,
+  PostRepository,
+  WeeklyPlanRepository,
   Result,
   RepositoryError,
 } from "@mealhrs/contracts";
@@ -63,6 +65,17 @@ import {
   vendorMenuSchema,
   vendorSchema,
   type CustomerRepository,
+} from "@mealhrs/contracts";
+// Stored posts and weekly meal plans (0030).
+import {
+  postSocialSchema,
+  vendorPostResponseSchema,
+  vendorPostsResponseSchema,
+  weeklyMealPlanSchema,
+  weeklyPlanRequestResponseSchema,
+  weeklyPlanRequestsResponseSchema,
+  weeklyPlanResponseSchema,
+  weeklyPlansResponseSchema,
 } from "@mealhrs/contracts";
 import { SESSION_COOKIE } from "./session-cookie";
 
@@ -475,6 +488,74 @@ export function createHttpRepositories(
     },
   };
 
+  /* ---------------- Stored posts and weekly meal plans (0030) ---------------- */
+  const id = encodeURIComponent;
+  const json = (method: "POST" | "PATCH" | "PUT", body: unknown) => ({ method, body: JSON.stringify(body) });
+
+  const weeklyPlans: WeeklyPlanRepository = {
+    listByVendor: (vendorId) => fetchApi(`/v1/catalog/vendors/${id(vendorId)}/weekly-plans`, { schema: z.array(weeklyMealPlanSchema) }),
+    get: (planId) => fetchApi(`/v1/catalog/weekly-plans/${id(planId)}`, { schema: weeklyMealPlanSchema }),
+    async listMine() {
+      const result = await fetchApi(`/v1/account/weekly-plan-requests`, { schema: weeklyPlanRequestsResponseSchema });
+      return result.ok ? ok(result.data.items) : result;
+    },
+    async request(planId, input) {
+      const result = await fetchApi(`/v1/weekly-plans/${id(planId)}/requests`, { ...json("POST", input), schema: weeklyPlanRequestResponseSchema });
+      return result.ok ? ok(result.data.item) : result;
+    },
+    async cancelRequest(requestId) {
+      const result = await fetchApi(`/v1/account/weekly-plan-requests/${id(requestId)}`, { method: "DELETE", schema: weeklyPlanRequestResponseSchema });
+      return result.ok ? ok(result.data.item) : result;
+    },
+    async listVendorPlans() {
+      const result = await fetchApi(`/v1/vendor/weekly-plans`, { schema: weeklyPlansResponseSchema });
+      return result.ok ? ok(result.data.items) : result;
+    },
+    async createPlan(input) {
+      const result = await fetchApi(`/v1/vendor/weekly-plans`, { ...json("POST", input), schema: weeklyPlanResponseSchema });
+      return result.ok ? ok(result.data.item) : result;
+    },
+    async updatePlan(planId, input) {
+      const result = await fetchApi(`/v1/vendor/weekly-plans/${id(planId)}`, { ...json("PATCH", input), schema: weeklyPlanResponseSchema });
+      return result.ok ? ok(result.data.item) : result;
+    },
+    async listVendorRequests() {
+      const result = await fetchApi(`/v1/vendor/weekly-plan-requests`, { schema: weeklyPlanRequestsResponseSchema });
+      return result.ok ? ok(result.data.items) : result;
+    },
+    async decideRequest(requestId, input) {
+      const result = await fetchApi(`/v1/vendor/weekly-plan-requests/${id(requestId)}/decision`, { ...json("POST", input), schema: weeklyPlanRequestResponseSchema });
+      return result.ok ? ok(result.data.item) : result;
+    },
+  };
+
+  const social = (postId: string) => `/v1/discovery/posts/${id(postId)}`;
+  const posts: PostRepository = {
+    async listVendorPosts() {
+      const result = await fetchApi(`/v1/vendor/posts`, { schema: vendorPostsResponseSchema });
+      return result.ok ? ok(result.data.items) : result;
+    },
+    async createPost(input) {
+      const result = await fetchApi(`/v1/vendor/posts`, { ...json("POST", input), schema: vendorPostResponseSchema });
+      return result.ok ? ok(result.data.item) : result;
+    },
+    async updatePost(postId, input) {
+      const result = await fetchApi(`/v1/vendor/posts/${id(postId)}`, { ...json("PATCH", input), schema: vendorPostResponseSchema });
+      return result.ok ? ok(result.data.item) : result;
+    },
+    deletePost: (postId) => noContent(`/v1/vendor/posts/${id(postId)}`, "DELETE"),
+    getSocial: (postId) => fetchApi(`${social(postId)}/social`, { schema: postSocialSchema }),
+    setLiked: (postId, liked) => fetchApi(`${social(postId)}/like`, { method: liked ? "PUT" : "DELETE", schema: postSocialSchema }),
+    addComment: (postId, input) => fetchApi(`${social(postId)}/comments`, { ...json("POST", input), schema: postSocialSchema }),
+    deleteComment: (postId, commentId) => fetchApi(`${social(postId)}/comments/${id(commentId)}`, { method: "DELETE", schema: postSocialSchema }),
+    setCommentReaction: (postId, commentId, reaction) =>
+      fetchApi(`${social(postId)}/comments/${id(commentId)}/reaction`, reaction ? { ...json("PUT", { reaction }), schema: postSocialSchema } : { method: "DELETE", schema: postSocialSchema }),
+    async hidePost(postId, input) {
+      const result = await fetchApi<unknown>(`/v1/admin/posts/${id(postId)}/hide`, json("POST", input));
+      return result.ok ? ok(null) : result;
+    },
+  };
+
   return {
     discovery,
     catalog,
@@ -485,5 +566,7 @@ export function createHttpRepositories(
     vendor,
     admin,
     customer, // Phase 4 customer (web end-user agent)
+    weeklyPlans,
+    posts,
   };
 }

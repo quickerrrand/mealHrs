@@ -3,7 +3,7 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import type { AuthUser } from "@mealhrs/contracts";
 import type { Order } from "@mealhrs/domain";
-import { Bell, Bookmark, ChevronRight, FileText, Heart, HelpCircle, LogOut, MapPin, Settings, Store } from "lucide-react";
+import { Bell, Bookmark, CalendarDays, ChevronRight, FileText, Heart, HelpCircle, LogOut, MapPin, Settings, Store } from "lucide-react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Status } from "@/components/ui/status";
@@ -37,6 +37,7 @@ export function ProfileScreen({ activeOrder, user, previewMode = false }: Readon
               <Link className={styles.shortcut} href="/following"><span><Heart aria-hidden="true" /></span>Following</Link>
               <Link className={styles.shortcut} href="/notifications"><span><Bell aria-hidden="true" /></span>Notifications</Link>
               <Link className={styles.shortcut} href="/profile/addresses"><span><MapPin aria-hidden="true" /></span>Addresses</Link>
+              <Link className={styles.shortcut} href="/profile/weekly-plans"><span><CalendarDays aria-hidden="true" /></span>Weekly plans</Link>
             </div>
           </section>
           <section className="surface-section" aria-labelledby="account-links-title">

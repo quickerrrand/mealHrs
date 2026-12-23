@@ -6,6 +6,8 @@ import { CustomerActivityProvider } from "@/lib/customer-activity-context";
 
 const socialActions = vi.hoisted(() => ({ getSocialStateAction: vi.fn(), setPostSavedAction: vi.fn(), setVendorFollowedAction: vi.fn() }));
 vi.mock("@/features/saved/actions", () => socialActions);
+const postActions = vi.hoisted(() => ({ getPostSocialAction: vi.fn(), setPostLikedAction: vi.fn(), addPostCommentAction: vi.fn(), deletePostCommentAction: vi.fn(), setCommentReactionAction: vi.fn() }));
+vi.mock("./post-social-actions", () => postActions);
 import { ReelsFeed, type ReelFeeds } from "./reels-feed";
 import { useCartStore } from "@/features/cart/cart-store";
 
@@ -38,5 +40,43 @@ describe("ReelsFeed with the HTTP API",()=>{
     render(<CustomerContextProvider initialAreas={areas}><CustomerActivityProvider live><ReelsFeed feeds={feeds}/></CustomerActivityProvider></CustomerContextProvider>);
     fireEvent.click(await screen.findByRole("button",{name:"Follow"}));
     await waitFor(()=>expect(screen.getAllByRole("button",{name:"Following"}).some(button=>button.getAttribute("aria-pressed")==="true")).toBe(true));
+  });
+});
+
+describe("Reels likes and comments with the HTTP API",()=>{
+  const state=(patch:Partial<{likes:number;liked:boolean;commentsCount:number;comments:unknown[]}>={})=>({ok:true,data:{likes:2,liked:false,commentsCount:0,comments:[],...patch}});
+  const comment={id:"c1",author:"Teni A.",body:"Looks delicious",createdAt:"2026-12-20T10:00:00.000Z",likes:0,loves:1,viewerReaction:"love",mine:true};
+  const renderLive=()=>render(<CustomerContextProvider initialAreas={areas}><ReelsFeed feeds={feeds} live/></CustomerContextProvider>);
+  it("shows the server like state and keeps it when the API refuses",async()=>{
+    postActions.getPostSocialAction.mockResolvedValue(state({likes:7,liked:false}));
+    postActions.setPostLikedAction.mockResolvedValueOnce({ok:false,message:"Sign in to like and comment on food stories."}).mockResolvedValueOnce(state({likes:8,liked:true}));
+    renderLive();
+    expect(await screen.findByText("7")).toBeInTheDocument();
+    const like=screen.getByRole("button",{name:"Like"});
+    fireEvent.click(like);
+    expect(await screen.findByText("Sign in to like and comment on food stories.")).toBeInTheDocument();
+    expect(like).toHaveAttribute("aria-pressed","false");
+    fireEvent.click(like);
+    await waitFor(()=>expect(like).toHaveAttribute("aria-pressed","true"));
+    expect(screen.getByText("8")).toBeInTheDocument();
+    expect(postActions.setPostLikedAction).toHaveBeenLastCalledWith("post",true);
+  });
+  it("posts, reacts to and deletes comments through the API",async()=>{
+    postActions.getPostSocialAction.mockResolvedValue(state());
+    postActions.addPostCommentAction.mockResolvedValue(state({commentsCount:1,comments:[comment]}));
+    postActions.setCommentReactionAction.mockResolvedValue(state({commentsCount:1,comments:[{...comment,loves:0,viewerReaction:null}]}));
+    postActions.deletePostCommentAction.mockResolvedValue(state());
+    renderLive();
+    fireEvent.click(screen.getByRole("button",{name:"Comments"}));
+    expect(await screen.findByText("No comments yet. Be the first to respond.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Add a comment"),{target:{value:"Looks delicious"}});
+    fireEvent.click(screen.getByRole("button",{name:"Post"}));
+    expect(await screen.findByText("Looks delicious")).toBeInTheDocument();
+    expect(postActions.addPostCommentAction).toHaveBeenCalledWith("post","Looks delicious");
+    fireEvent.click(screen.getByRole("button",{name:"Love comment"}));
+    await waitFor(()=>expect(postActions.setCommentReactionAction).toHaveBeenCalledWith("post","c1",null));
+    fireEvent.click(screen.getByRole("button",{name:"Delete your comment: Looks delicious"}));
+    await waitFor(()=>expect(screen.queryByText("Looks delicious")).not.toBeInTheDocument());
+    expect(postActions.deletePostCommentAction).toHaveBeenCalledWith("post","c1");
   });
 });

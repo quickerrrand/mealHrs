@@ -17,8 +17,10 @@ import {
   type Order,
   type SocialPost,
   type Vendor,
+  type WeeklyMealPlan,
+  type WeeklyPlanRequest,
 } from "@mealhrs/domain";
-import { fulfillmentStatusSchema, orderStatusSchema, paymentStatusSchema } from "./api";
+import { fulfillmentStatusSchema, orderStatusSchema, paymentStatusSchema, postStatusSchema, type PostStatus } from "./api";
 import type { FeedItem, MealListing, Page } from "./repositories";
 
 /*
@@ -219,3 +221,64 @@ export const customerAddressSchema = z.object({
   areaName: z.string(),
   isDefault: z.boolean(),
 }) satisfies z.ZodType<CustomerAddress>;
+
+/* ------------- Stored posts and weekly meal plans (0030), additive ------------- */
+
+export type VendorPostRecord = Readonly<{
+  post: SocialPost;
+  status: PostStatus;
+  scheduledAt?: string;
+  /** Hidden by a MealHrs admin; the kitchen cannot republish it. */
+  hiddenByAdmin: boolean;
+}>;
+export const vendorPostRecordSchema = z.object({
+  post: socialPostSchema,
+  status: postStatusSchema,
+  scheduledAt: z.string().exactOptional(),
+  hiddenByAdmin: z.boolean(),
+}) satisfies z.ZodType<VendorPostRecord>;
+export const vendorPostsResponseSchema = z.object({ items: z.array(vendorPostRecordSchema) });
+export const vendorPostResponseSchema = z.object({ item: vendorPostRecordSchema });
+
+export const weeklyMealPlanSchema = z.object({
+  id: z.string().min(1),
+  vendorId: key(asVendorId),
+  name: z.string(),
+  description: z.string(),
+  imageUrl: z.string(),
+  weeklyPrice: moneySchema,
+  status: z.enum(["draft", "published", "paused"]),
+  capacity: z.number().int().positive(),
+  enrollmentCutoffHours: z.number().int().positive(),
+  days: z.array(
+    z.object({
+      dayOfWeek: z.number().int().min(0).max(6),
+      items: z.array(z.object({ dishId: key(asDishId), portions: z.number().int().positive() })),
+      fulfillmentStart: z.string(),
+      fulfillmentEnd: z.string(),
+    }),
+  ),
+  fulfillmentModes: fulfillmentModes,
+}) satisfies z.ZodType<WeeklyMealPlan>;
+
+export const weeklyPlanRequestSchema = z.object({
+  id: z.string().min(1),
+  planId: z.string().min(1),
+  vendorId: key(asVendorId),
+  customerId: z.string().min(1),
+  customerName: z.string().exactOptional(),
+  startWeek: z.string(),
+  status: z.enum(["requested", "accepted", "declined", "cancelled"]),
+  fulfillmentMode: z.enum(["delivery", "pickup"]),
+  areaId: key(asAreaId).exactOptional(),
+  deliveryAddress: z.string().exactOptional(),
+  weeklyPrice: moneySchema,
+  createdAt: z.string(),
+  decidedAt: z.string().exactOptional(),
+  planSnapshot: weeklyMealPlanSchema,
+}) satisfies z.ZodType<WeeklyPlanRequest>;
+
+export const weeklyPlanResponseSchema = z.object({ item: weeklyMealPlanSchema });
+export const weeklyPlansResponseSchema = z.object({ items: z.array(weeklyMealPlanSchema) });
+export const weeklyPlanRequestResponseSchema = z.object({ item: weeklyPlanRequestSchema });
+export const weeklyPlanRequestsResponseSchema = z.object({ items: z.array(weeklyPlanRequestSchema) });

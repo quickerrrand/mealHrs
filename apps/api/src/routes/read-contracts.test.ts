@@ -22,6 +22,11 @@ import {
   payoutBatchesResponseSchema,
   payoutLinesResponseSchema,
   platformStatusSchema,
+  postSocialSchema,
+  vendorPostsResponseSchema,
+  weeklyMealPlanSchema,
+  weeklyPlanRequestsResponseSchema,
+  weeklyPlansResponseSchema,
   searchResultsSchema,
   supportCaseSchema,
   vendorApplicationListResponseSchema,
@@ -84,6 +89,42 @@ describe("web read contracts", () => {
     expect(search.dishes.length).toBeGreaterThan(0);
     expect((await read(z.array(feedItemSchema), "/v1/discovery/saved-posts", CUSTOMER)).length).toBeGreaterThan(0);
     expect((await read(z.array(vendorSchema), "/v1/discovery/followed-vendors", CUSTOMER)).length).toBeGreaterThan(0);
+    await read(postSocialSchema, "/v1/discovery/posts/post-vendor-amaka/social", CUSTOMER);
+    await read(postSocialSchema, "/v1/discovery/posts/post-vendor-amaka/social");
+  });
+
+  it("weekly meal plans", async () => {
+    const created = await app.inject({
+      method: "POST",
+      url: "/v1/vendor/weekly-plans",
+      headers: await authHeaderFor(VENDOR),
+      payload: {
+        name: "Contract plan",
+        description: "Read-contract fixture",
+        imageUrl: "/assets/hero-jollof.png",
+        weeklyPriceKobo: 900_000,
+        capacity: 5,
+        enrollmentCutoffHours: 24,
+        days: [{ dayOfWeek: 2, items: [{ dishId: "dish-jollof-chicken", portions: 1 }], fulfillmentStart: "12:00", fulfillmentEnd: "13:00" }],
+        fulfillmentModes: ["pickup"],
+        status: "published",
+      },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const plans = await read(z.array(weeklyMealPlanSchema), "/v1/catalog/vendors/vendor-amaka/weekly-plans");
+    expect(plans.length).toBeGreaterThan(0);
+    await read(weeklyMealPlanSchema, `/v1/catalog/weekly-plans/${plans[0]?.id}`);
+    const nextMonday = new Date(Date.now() + ((8 - new Date().getUTCDay()) % 7 || 7) * 86_400_000 + 7 * 86_400_000).toISOString().slice(0, 10);
+    const requested = await app.inject({
+      method: "POST",
+      url: `/v1/weekly-plans/${plans[0]?.id}/requests`,
+      headers: await authHeaderFor(CUSTOMER),
+      payload: { startWeek: nextMonday, fulfillmentMode: "pickup" },
+    });
+    expect(requested.statusCode, requested.body).toBe(201);
+    await read(weeklyPlansResponseSchema, "/v1/vendor/weekly-plans", VENDOR);
+    expect((await read(weeklyPlanRequestsResponseSchema, "/v1/vendor/weekly-plan-requests", VENDOR)).items).toHaveLength(1);
+    expect((await read(weeklyPlanRequestsResponseSchema, "/v1/account/weekly-plan-requests", CUSTOMER)).items).toHaveLength(1);
   });
 
   it("catalog", async () => {
@@ -144,6 +185,7 @@ describe("web read contracts", () => {
 
   it("vendor", async () => {
     await read(vendorCatalogResponseSchema, "/v1/vendor/catalog", VENDOR);
+    expect((await read(vendorPostsResponseSchema, "/v1/vendor/posts", VENDOR)).items.length).toBeGreaterThan(0);
     await read(vendorBalanceSchema, "/v1/vendor/balance", VENDOR);
     await read(payoutLinesResponseSchema, "/v1/vendor/payouts", VENDOR);
   });

@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { runMigrations } from "./migrate";
 import { env, type Env } from "../env";
 import { encryptAccountNumber } from "../services/crypto";
@@ -21,6 +21,7 @@ import {
   reviewsTable,
   supportCasesTable,
   savedPostsTable,
+  postsTable,
   vendorFollowsTable,
 } from "./index";
 
@@ -542,7 +543,26 @@ export async function seedDatabase() {
   ]);
   for (const vendorId of ["vendor-amaka", "vendor-mama-k"]) await recomputeVendorRating(db, vendorId);
 
-  // 8d. Saves/follows and a support case.
+  // 8d. One stored post per approved kitchen, keeping the "post-<vendorId>" ids saves and e2e flows use.
+  const approved: (typeof vendorsTable.$inferSelect)[] = await db.select().from(vendorsTable).where(eq(vendorsTable.status, "approved"));
+  const seededDishes: (typeof dishesTable.$inferSelect)[] = await db.select().from(dishesTable);
+  await db.insert(postsTable).values(
+    // Staggered so the feed keeps the kitchens' seed order (newest first).
+    approved.map((vendor, index) => {
+      const dish = seededDishes.find((d) => d.vendorId === vendor.id && !d.archivedAt);
+      return {
+        id: `post-${vendor.id}`,
+        vendorId: vendor.id,
+        caption: vendor.description,
+        media: { kind: "image" as const, src: dish?.imageUrl || vendor.coverUrl || "/assets/hero-jollof.png", width: 1080, height: 1920, alt: `${vendor.name} featured dish` },
+        linkedOfferId: dish ? `offer-${dish.id}` : null,
+        status: "published" as const,
+        publishedAt: new Date(Date.now() - index * 60_000),
+      };
+    }),
+  );
+
+  // 8e. Saves/follows and a support case.
   await db.insert(vendorFollowsTable).values({ userId: "customer-teni", vendorId: "vendor-amaka" });
   await db.insert(savedPostsTable).values({ userId: "customer-teni", postId: "post-vendor-mama-k" });
   await db.insert(supportCasesTable).values({

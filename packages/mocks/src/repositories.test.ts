@@ -169,3 +169,24 @@ describe("discovery, commerce, and account mock adapters", () => {
     expect((await mockRepositories.commerce.getPaymentStatus("unknown")).ok).toBe(false);
   });
 });
+
+describe("weekly plan and post mock adapters", () => {
+  it("read fixtures whose dishes exist, and never fake a saved write", async () => {
+    const plans = await mockRepositories.weeklyPlans.listByVendor(asVendorId("vendor-amaka"));
+    expect(plans.ok && plans.data.length).toBe(1);
+    if (plans.ok) {
+      for (const item of plans.data.flatMap((plan) => plan.days.flatMap((day) => day.items))) {
+        expect(dishes.some((dish) => dish.id === item.dishId)).toBe(true);
+      }
+    }
+    const writes = [
+      await mockRepositories.weeklyPlans.request("wplan-preview-jollof", { startWeek: "2030-01-07", fulfillmentMode: "pickup" }),
+      await mockRepositories.weeklyPlans.decideRequest("wreq-1", { decision: "accept" }),
+      await mockRepositories.posts.setLiked("post-jollof", true),
+      await mockRepositories.posts.addComment("post-jollof", { body: "Hi" }),
+    ];
+    for (const result of writes) expect(result.ok === false && result.error.message).toContain("Nothing was saved");
+    const social = await mockRepositories.posts.getSocial("post-jollof");
+    expect(social.ok && social.data.comments).toEqual([]);
+  });
+});

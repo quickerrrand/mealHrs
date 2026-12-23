@@ -1,10 +1,10 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { getDb, savedPostsTable, vendorFollowsTable, vendorsTable } from "../db/index";
+import { getDb, postsTable, savedPostsTable, vendorFollowsTable, vendorsTable } from "../db/index";
 import { requireUser } from "../plugins/auth";
 import { parseOrReply, sendError } from "../plugins/errors";
-import { vendorIdFromPostId } from "./discovery";
+import { visiblePost } from "./posts";
 
 const postParams = z.object({ postId: z.string().trim().min(1).max(160) });
 const vendorParams = z.object({ vendorId: z.string().trim().min(1).max(128) });
@@ -27,8 +27,13 @@ export async function socialRoutes(app: FastifyInstance) {
   app.put("/v1/discovery/saved-posts/:postId", signedIn, async (req, reply) => {
     const params = parseOrReply(postParams, req.params, reply);
     if (!params) return reply;
-    const vendorId = vendorIdFromPostId(params.postId);
-    if (!vendorId || !(await isPublicVendor(vendorId))) return sendError(reply, "not_found", "Post not found.");
+    const [post]: { id: string }[] = await getDb()
+      .select({ id: postsTable.id })
+      .from(postsTable)
+      .innerJoin(vendorsTable, eq(postsTable.vendorId, vendorsTable.id))
+      .where(and(eq(postsTable.id, params.postId), visiblePost()))
+      .limit(1);
+    if (!post) return sendError(reply, "not_found", "Post not found.");
     await getDb().insert(savedPostsTable).values({ userId: req.user!.id, postId: params.postId }).onConflictDoNothing();
     return done(reply);
   });

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { ReelsFeed, type ReelItem } from "@/features/discovery/reels-feed";
 import { loadDiscoveryFeed } from "@/features/discovery/load";
+import { usesHttpApi } from "@/lib/repositories";
 import { asAreaId, type FeedMode } from "@mealhrs/domain";
 
 export const metadata: Metadata = { title: "Discover food" };
@@ -19,5 +20,5 @@ export default async function DiscoverPage() {
     engagement: post.engagement,
     ...(dish && offer ? { meal: { dishId: dish.id, offerId: offer.id, name: dish.name, imageUrl: dish.imageUrl, price: offer.price, offerStatus: offer.availability.status === "unavailable" ? "unavailable" as const : offer.orderingMode === "meal_drop" ? "preorder" as const : "available" as const, optionGroups: dish.optionGroups, ...(offer.mealDropId ? { mealDropId: offer.mealDropId } : {}) } } : {}),
   }));}
-  return <ReelsFeed feeds={feeds}/>;
+  return <ReelsFeed feeds={feeds} live={usesHttpApi}/>;
 }

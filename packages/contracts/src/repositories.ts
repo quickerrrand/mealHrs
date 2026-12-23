@@ -17,6 +17,8 @@ import type {
   VendorId,
   VendorDashboardSnapshot,
   AdminDashboardSnapshot,
+  WeeklyMealPlan,
+  WeeklyPlanRequest,
 } from "@mealhrs/domain";
 import type { Result } from "./result";
 import type { AdminRefundInput, KillswitchInput, RefundResponse, VendorOrderTransitionInput } from "./api";
@@ -118,6 +120,46 @@ export interface AdminRepository {
   refundOrder(orderId: OrderId, input: AdminRefundInput): Promise<Result<RefundResponse>>;
 }
 
+/** Weekly meal plans. Requests are not payments or orders; payment is not available yet. */
+export interface WeeklyPlanRepository {
+  /** GET /v1/catalog/vendors/:vendorId/weekly-plans (public, published only). */
+  listByVendor(vendorId: VendorId): Promise<Result<readonly WeeklyMealPlan[]>>;
+  /** GET /v1/catalog/weekly-plans/:id (public, published only). */
+  get(planId: string): Promise<Result<WeeklyMealPlan>>;
+  /** GET /v1/account/weekly-plan-requests: the signed-in customer's own requests. */
+  listMine(): Promise<Result<readonly WeeklyPlanRequest[]>>;
+  /** POST /v1/weekly-plans/:id/requests (customer); idempotent per plan and week. */
+  request(planId: string, input: import("./api").WeeklyPlanRequestInput): Promise<Result<WeeklyPlanRequest>>;
+  /** DELETE /v1/account/weekly-plan-requests/:id (owner only). */
+  cancelRequest(requestId: string): Promise<Result<WeeklyPlanRequest>>;
+  /** GET /v1/vendor/weekly-plans: every plan of the signed-in kitchen. */
+  listVendorPlans(): Promise<Result<readonly WeeklyMealPlan[]>>;
+  createPlan(input: import("./api").WeeklyPlanInput): Promise<Result<WeeklyMealPlan>>;
+  updatePlan(planId: string, input: import("./api").WeeklyPlanPatch): Promise<Result<WeeklyMealPlan>>;
+  /** GET /v1/vendor/weekly-plan-requests (no customer addresses). */
+  listVendorRequests(): Promise<Result<readonly WeeklyPlanRequest[]>>;
+  decideRequest(requestId: string, input: import("./api").WeeklyPlanDecisionInput): Promise<Result<WeeklyPlanRequest>>;
+}
+
+/** Stored vendor posts and their likes, comments and reactions. */
+export interface PostRepository {
+  /** GET /v1/vendor/posts: the signed-in kitchen's own posts. */
+  listVendorPosts(): Promise<Result<readonly import("./read-schemas").VendorPostRecord[]>>;
+  createPost(input: import("./api").VendorPostInput): Promise<Result<import("./read-schemas").VendorPostRecord>>;
+  updatePost(postId: string, input: import("./api").VendorPostPatch): Promise<Result<import("./read-schemas").VendorPostRecord>>;
+  deletePost(postId: string): Promise<Result<null>>;
+  /** GET /v1/discovery/posts/:id/social (public; `liked`/`mine` reflect the signed-in viewer). */
+  getSocial(postId: string): Promise<Result<import("./api").PostSocial>>;
+  setLiked(postId: string, liked: boolean): Promise<Result<import("./api").PostSocial>>;
+  addComment(postId: string, input: import("./api").PostCommentInput): Promise<Result<import("./api").PostSocial>>;
+  /** Only the comment's author may delete it. */
+  deleteComment(postId: string, commentId: string): Promise<Result<import("./api").PostSocial>>;
+  /** null removes the viewer's reaction. */
+  setCommentReaction(postId: string, commentId: string, reaction: "like" | "love" | null): Promise<Result<import("./api").PostSocial>>;
+  /** POST /v1/admin/posts/:id/hide (admin, audited). */
+  hidePost(postId: string, input: import("./api").ModerationReasonInput): Promise<Result<null>>;
+}
+
 export interface AppRepositories {
   discovery: DiscoveryRepository;
   catalog: CatalogRepository;
@@ -127,6 +169,8 @@ export interface AppRepositories {
   account: AccountRepository;
   vendor: VendorRepository;
   admin: AdminRepository;
+  weeklyPlans: WeeklyPlanRepository;
+  posts: PostRepository;
 }
 
 /* ========================================================================== */

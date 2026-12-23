@@ -27,6 +27,7 @@ const items = [
   { href: "/vendor/orders", label: "Orders", icon: PackageCheck, match: (path: string) => path.startsWith("/vendor/orders") },
   { href: "/vendor/menu", label: "Menu", icon: ChefHat, match: (path: string) => path.startsWith("/vendor/menu") },
   { href: "/vendor/drops", label: "Pre-order Batches", icon: BookOpen, match: (path: string) => path.startsWith("/vendor/drops") },
+  { href: "/vendor/weekly-plans", label: "Weekly Meal Plans", icon: BookOpen, match: (path: string) => path.startsWith("/vendor/weekly-plans") },
   { href: "/vendor/content", label: "Content", icon: Film, match: (path: string) => path.startsWith("/vendor/content") },
   { href: "/vendor/customers", label: "Customers", icon: UsersRound, match: (path: string) => path.startsWith("/vendor/customers") },
   { href: "/vendor/delivery", label: "Delivery", icon: MapPinned, match: (path: string) => path.startsWith("/vendor/delivery") },

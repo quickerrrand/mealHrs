@@ -7,6 +7,7 @@ const vendorRoutes = [
   "/vendor/menu",
   "/vendor/drops",
   "/vendor/content",
+  "/vendor/weekly-plans",
   "/vendor/customers",
   "/vendor/delivery",
   "/vendor/earnings",
@@ -200,4 +201,13 @@ test("vendor notifications, payouts and kitchen application never fake a saved a
   await page.getByRole("button", { name: "Submit application" }).click();
   await expect(page.locator("main").getByRole("alert")).toContainText("Nothing was saved");
   await expect(page).toHaveURL(/\/apply$/);
+});
+
+test("weekly plan saves are refused in the frontend preview", async ({ page }) => {
+  await page.goto("/vendor/weekly-plans");
+  await page.getByLabel("Plan name").fill("Lunch week");
+  await page.getByLabel("Weekly price (₦)").fill("9000");
+  await page.getByLabel("Description").fill("Weekday lunches");
+  await page.getByRole("button", { name: "Save weekly plan" }).click();
+  await expect(page.locator(".notice--danger")).toContainText("Nothing was saved");
 });

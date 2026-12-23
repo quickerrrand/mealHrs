@@ -625,3 +625,122 @@ export const myVendorApplicationResponseSchema = z.object({ application: vendorA
 export type MyVendorApplicationResponse = z.infer<typeof myVendorApplicationResponseSchema>;
 export const vendorApplicationListResponseSchema = z.object({ items: z.array(vendorApplicationSchema) });
 export type VendorApplicationListResponse = z.infer<typeof vendorApplicationListResponseSchema>;
+
+/* ========================================================================== */
+/* Stored vendor posts, post social, and weekly meal plans (0030).            */
+/* ========================================================================== */
+
+/* ---------------------------------- Posts ---------------------------------- */
+
+const postImageInputSchema = z.object({
+  kind: z.literal("image"),
+  /** https URL on an allowed image host (IMAGE_HOSTS) or a bundled /assets/ path; checked by the API. */
+  src: text(1, 2048),
+  width: z.number().int().min(1).max(10_000),
+  height: z.number().int().min(1).max(10_000),
+  alt: text(1, 240),
+});
+/** Photos and carousels only: there is no video upload pipeline yet. */
+export const postMediaInputSchema = z.discriminatedUnion("kind", [
+  postImageInputSchema,
+  z.object({ kind: z.literal("carousel"), items: z.array(postImageInputSchema).min(2).max(4) }),
+]);
+export const postStatusSchema = z.enum(["draft", "scheduled", "published", "hidden"]);
+export type PostStatus = z.infer<typeof postStatusSchema>;
+
+const postFields = {
+  caption: text(1, 2200),
+  media: postMediaInputSchema,
+  /** One of the kitchen's own offers; null clears the link. */
+  linkedOfferId: text(1, 160).nullable().optional(),
+  status: postStatusSchema,
+  /** Required when status is 'scheduled'; must be in the future. */
+  scheduledAt: z.iso.datetime({ offset: true }).nullable().optional(),
+};
+export const vendorPostInputSchema = z.object(postFields).strict();
+export type VendorPostInput = z.infer<typeof vendorPostInputSchema>;
+export const vendorPostPatchSchema = z.object(postFields).partial().strict();
+export type VendorPostPatch = z.infer<typeof vendorPostPatchSchema>;
+
+export const postCommentInputSchema = z.object({ body: text(1, 280) }).strict();
+export type PostCommentInput = z.infer<typeof postCommentInputSchema>;
+export const commentReactionInputSchema = z.object({ reaction: z.enum(["like", "love"]) }).strict();
+export type CommentReactionInput = z.infer<typeof commentReactionInputSchema>;
+
+/** Every post social read and write returns the post's current state for the signed-in viewer. */
+export const postSocialSchema = z.object({
+  likes: z.number().int().nonnegative(),
+  liked: z.boolean(),
+  commentsCount: z.number().int().nonnegative(),
+  comments: z.array(
+    z.object({
+      id: z.string().min(1),
+      /** First name and initial only. */
+      author: z.string(),
+      body: z.string(),
+      createdAt: isoDateTime,
+      likes: z.number().int().nonnegative(),
+      loves: z.number().int().nonnegative(),
+      viewerReaction: z.enum(["like", "love"]).nullable(),
+      /** True when the signed-in viewer wrote it (and may delete it). */
+      mine: z.boolean(),
+    }),
+  ),
+});
+export type PostSocial = z.infer<typeof postSocialSchema>;
+
+/* ---------------------------- Weekly meal plans ---------------------------- */
+
+export const weeklyPlanStatusSchema = z.enum(["draft", "published", "paused"]);
+export const weeklyPlanDaySchema = z
+  .object({
+    /** 0 = Sunday … 6 = Saturday. */
+    dayOfWeek: z.number().int().min(0).max(6),
+    items: z.array(z.object({ dishId: text(1, 128), portions: z.number().int().min(1).max(100) }).strict()).min(1).max(20),
+    fulfillmentStart: hhMm,
+    fulfillmentEnd: hhMm,
+  })
+  .strict()
+  .refine((day) => day.fulfillmentStart < day.fulfillmentEnd, { message: "The window must end after it starts.", path: ["fulfillmentEnd"] })
+  .refine((day) => unique(day.items.map((item) => item.dishId)), { message: "Choose each dish once per day.", path: ["items"] });
+export type WeeklyPlanDayInput = z.infer<typeof weeklyPlanDaySchema>;
+
+const weeklyPlanFields = {
+  name: text(2, 120),
+  description: text(1, 2000),
+  /** https URL on an allowed image host (IMAGE_HOSTS) or a bundled /assets/ path; checked by the API. */
+  imageUrl: text(1, 2048),
+  weeklyPriceKobo: z.number().int().positive().max(1_000_000_000),
+  capacity: z.number().int().min(1).max(100_000),
+  /** Hours before the start Monday 00:00 Africa/Lagos after which requests close. */
+  enrollmentCutoffHours: z.number().int().min(1).max(168),
+  days: z
+    .array(weeklyPlanDaySchema)
+    .max(7)
+    .refine((days) => new Set(days.map((day) => day.dayOfWeek)).size === days.length, "Choose each weekday once."),
+  fulfillmentModes: z
+    .array(fulfillmentModeSchema)
+    .min(1)
+    .max(2)
+    .refine((modes) => new Set(modes).size === modes.length, "Choose each fulfilment mode once."),
+  status: weeklyPlanStatusSchema,
+};
+export const weeklyPlanInputSchema = z.object(weeklyPlanFields).strict();
+export type WeeklyPlanInput = z.infer<typeof weeklyPlanInputSchema>;
+export const weeklyPlanPatchSchema = z.object(weeklyPlanFields).partial().strict();
+export type WeeklyPlanPatch = z.infer<typeof weeklyPlanPatchSchema>;
+
+export const weeklyPlanRequestInputSchema = z
+  .object({
+    /** A future Monday (Africa/Lagos). */
+    startWeek: yyyyMmDd,
+    fulfillmentMode: fulfillmentModeSchema,
+    areaId: text(1, 128).optional(),
+    deliveryAddress: text(8, 500).optional(),
+  })
+  .strict();
+export type WeeklyPlanRequestInput = z.infer<typeof weeklyPlanRequestInputSchema>;
+
+/** Accepting is not payment: it reserves nothing and creates no order (payment is "Not available yet"). */
+export const weeklyPlanDecisionInputSchema = z.object({ decision: z.enum(["accept", "decline"]) }).strict();
+export type WeeklyPlanDecisionInput = z.infer<typeof weeklyPlanDecisionInputSchema>;

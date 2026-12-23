@@ -3,6 +3,7 @@ import { usersTable } from "./users";
 import { vendorsTable } from "./vendors";
 import { ordersTable } from "./orders";
 import { refundsTable } from "./money";
+import { postsTable } from "./content";
 
 /* Phase 4 features (0020–0022): hours, onboarding, reviews, support, social. */
 
@@ -71,7 +72,7 @@ export const savedPostsTable = pgTable(
   "saved_posts",
   {
     userId: varchar("user_id", { length: 128 }).references(() => usersTable.id).notNull(),
-    postId: varchar("post_id", { length: 160 }).notNull(),
+    postId: varchar("post_id", { length: 160 }).references(() => postsTable.id).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [primaryKey({ columns: [t.userId, t.postId] })],

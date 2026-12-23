@@ -23,6 +23,8 @@ import { supportRoutes } from "./routes/support";
 import { socialRoutes } from "./routes/social";
 import { notificationsRoutes } from "./routes/notifications";
 import { payoutsRoutes } from "./routes/payouts";
+import { postRoutes } from "./routes/posts";
+import { weeklyPlanRoutes } from "./routes/weekly-plans";
 
 export { toMenuOffer } from "./routes/catalog-mappers";
 
@@ -95,6 +97,8 @@ export function buildServer(): FastifyInstance {
   app.register(socialRoutes);
   app.register(notificationsRoutes);
   app.register(payoutsRoutes);
+  app.register(postRoutes);
+  app.register(weeklyPlanRoutes);
 
   return app;
 }

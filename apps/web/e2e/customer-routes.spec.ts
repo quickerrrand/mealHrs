@@ -24,6 +24,8 @@ const customerRoutes = [
   "/profile",
   "/profile/addresses",
   "/profile/settings",
+  "/profile/weekly-plans",
+  "/weekly-plans/wplan-preview-jollof",
 ] as const;
 
 for (const route of customerRoutes) {
@@ -223,4 +225,11 @@ test("preview reviews, support cases and notifications never fake a saved write"
   await page.getByRole("button", { name: "Save profile" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "Nothing was saved" })).toBeVisible();
   await expect(page.getByText("Profile saved.")).toHaveCount(0);
+});
+
+test("weekly plans are reachable from a storefront and say payment is not available", async ({ page }) => {
+  await page.goto("/k/amakas-kitchen");
+  await page.getByRole("link", { name: "View plan" }).first().click();
+  await expect(page).toHaveURL(/\/weekly-plans\/wplan-preview-jollof$/);
+  await expect(page.getByText(/Payment: Not available yet/)).toBeVisible();
 });
